@@ -1,0 +1,13 @@
+# Legacy static app — formatted/removed during the rewrite (tickets 04–08).
+# README.md is rewritten in ticket 08 (#10).
+db.js
+map.js
+pathfinder.js
+utils.js
+viewer.js
+style.css
+index.html
+admin.html
+README.md
+LICENSE.md
+package-lock.json
