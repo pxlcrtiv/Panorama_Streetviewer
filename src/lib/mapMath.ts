@@ -4,6 +4,10 @@
  * Extracted from legacy map.js (`updateMapMarkers`, `updateHeatmap`,
  * `highlightCurrentPanoramaMarker`) so the rendering component stays thin
  * and the rules are unit-testable without a DOM.
+ *
+ * Coordinate policy matches geo.ts: finite but out-of-range coordinates
+ * are excluded (legacy map.js checked `isFinite` only and would plot
+ * e.g. lat 123 as-is).
  */
 import { isValidLatLng } from "@/lib/geo";
 import type { LatLng, Panorama } from "@/lib/types";
@@ -58,8 +62,7 @@ export function buildConnectionLines(
       const key = `${fromId}:${toId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const from = byId.get(fromId)!;
-      const to = byId.get(toId)!;
+      const [from, to] = pano.id === fromId ? [pano, target] : [target, pano];
       lines.push({
         fromId,
         toId,
@@ -107,7 +110,7 @@ export const BASE_LAYERS: readonly BaseLayerDefinition[] = [
     name: "Esri Satellite",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution:
-      "Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGP, UPR-EGP, and the GIS User Community",
+      "Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community",
     maxZoom: 18,
   },
   {

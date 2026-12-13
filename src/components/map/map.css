@@ -1,4 +1,6 @@
-/* Leaflet map styles (marker states ported from legacy style.css). */
+/* Leaflet map styles. Marker states/meanings ported from legacy
+   style.css, refreshed cosmetically: 11-13px targets (legacy 7px dots
+   were hard to click), Material palette, hover scale. */
 
 .pano-map-container {
   width: 100%;
@@ -65,4 +67,19 @@
 .pano-map-control-btn.is-danger {
   background-color: #f44336;
   color: #fff;
+}
+
+.pano-marker-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.pano-map-popup button:focus-visible,
+.pano-map-control-btn:focus-visible {
+  outline: 2px solid #1976d2;
+  outline-offset: 1px;
 }

@@ -5,15 +5,45 @@
  *
  * Replaces legacy map.js: Esri/Google/OSM/USGS base layers + layer control,
  * clustered markers (blue linked / red unlinked / green current), dashed
- * Connection lines, heat layer toggle, click-to-select, shift-click
- * events (manual connections / tour destination are shell concerns),
- * right-click editor popup built with DOM APIs (no innerHTML), and a
- * Stop Tour control. The shell owns all state changes; this component
- * only renders and emits events.
+ * Connection lines, heat layer toggle, click-to-select, shift-click events
+ * (manual connections / tour destination are shell concerns), right-click
+ * editor popup built with DOM APIs (no innerHTML), and a Stop Tour control.
+ * The shell owns all state changes; this component only renders and emits
+ * events.
+ *
+ * Leaflet and its plugins are imported dynamically inside the mount effect:
+ * `leaflet` touches `window` at import time (throws under SSR/Node), and
+ * the installed plugin versions are ESM class-only APIs —
+ * `new MarkerClusterGroup()` (leaflet.markercluster v2) and
+ * `new HeatLayer(...)` (leaflet.heat v1) — with no `L.*` factories.
+ * CSS imports are static (SSR-safe).
  */
-import { useEffect, useRef } from "react";
-import L from "leaflet";
-import "leaflet.markercluster";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DivIcon, Map as LeafletMap, Marker, Polyline } from "leaflet";
+// The plugins ship class-only ESM APIs whose declared types are nominally
+// incompatible with @types/leaflet's Layer hierarchy (dual type copies),
+// while at runtime they are plain Leaflet layers. Structural local types
+// at the construction boundary keep this honest without `any`.
+interface ClusterGroupLike {
+  addTo(map: LeafletMap): unknown;
+  addLayer(marker: Marker): void;
+  clearLayers(): void;
+}
+
+interface HeatLayerLike {
+  addTo(map: LeafletMap): unknown;
+}
+
+type HeatLayerCtor = new (
+  latlngs: Array<[number, number, number]>,
+  options: {
+    radius?: number;
+    blur?: number;
+    maxZoom?: number;
+    minOpacity?: number;
+    gradient?: Record<number, string>;
+  },
+) => HeatLayerLike;
 import "leaflet/dist/leaflet.css";
 // leaflet.markercluster v2 ships a single stylesheet (base + default theme).
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
@@ -34,16 +64,23 @@ import { isValidLatLng } from "@/lib/geo";
 import type { LatLng, Panorama } from "@/lib/types";
 import "@/components/map/map.css";
 
+type LeafletModule = typeof import("leaflet");
+
 export interface PanoramaMapProps {
   panoramas: readonly Panorama[];
   currentPanoramaId: number | null;
   tourActive?: boolean;
   onSelectPanorama: (panoramaId: number) => void;
-  /** Shift-click on a marker (shell decides: manual connection or tour target). */
+  /**
+   * Shift-click on a marker (shell decides: manual connection or tour
+   * target). When unset, shift-click falls back to plain selection.
+   */
   onShiftClickPanorama?: (panoramaId: number) => void;
   /** Right-click popup actions (buttons render only when provided). */
   onAddPanoramaAt?: (point: LatLng) => void;
+  /** Popup action: shell starts its shift-click connection flow (no point needed). */
   onManualConnection?: () => void;
+  /** Popup action: shell starts a tour from the current panorama. */
   onStartTour?: () => void;
   onStopTour?: () => void;
   onContextMenuPoint?: (point: LatLng) => void;
@@ -60,211 +97,241 @@ const HEAT_GRADIENT = {
   1.0: "red",
 } as const;
 
-function iconFor(state: MarkerState): L.DivIcon {
+const MARKER_SR_LABEL: Record<MarkerState, string> = {
+  current: "Current panorama",
+  unlinked: "Panorama with no connections",
+  default: "Panorama",
+};
+
+function iconFor(L: LeafletModule, state: MarkerState): DivIcon {
   return L.divIcon({
     className: "pano-marker-wrap",
-    html: `<div class="pano-marker pano-marker-${state}"></div>`,
+    // State is not colour-only: screen readers get a text label too.
+    html: `<div class="pano-marker pano-marker-${state}"><span class="pano-marker-sr">${MARKER_SR_LABEL[state]}</span></div>`,
     iconSize: [15, 15],
     iconAnchor: [7, 7],
   });
 }
 
 export function PanoramaMap(props: PanoramaMapProps) {
-  const {
-    onSelectPanorama,
-    onShiftClickPanorama,
-    onAddPanoramaAt,
-    onManualConnection,
-    onStartTour,
-    onStopTour,
-    onContextMenuPoint,
-    resolveStreetName,
-    "aria-label": ariaLabel = "Panorama locations map",
-  } = props;
+  const { "aria-label": ariaLabel = "Panorama locations map" } = props;
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const clusterRef = useRef<L.MarkerClusterGroup | null>(null);
-  const markersRef = useRef(new Map<number, L.Marker>());
-  const linesRef = useRef<L.Polyline[]>([]);
-  const heatLayerRef = useRef<L.HeatLayer | null>(null);
+  const leafletRef = useRef<LeafletModule | null>(null);
+  const mapRef = useRef<LeafletMap | null>(null);
+  const clusterRef = useRef<ClusterGroupLike | null>(null);
+  const markersRef = useRef(new Map<number, Marker>());
+  const linesRef = useRef<Polyline[]>([]);
+  const heatCtorRef = useRef<HeatLayerCtor | null>(null);
+  const heatLayerRef = useRef<HeatLayerLike | null>(null);
+  const heatWrapRef = useRef<HTMLDivElement | null>(null);
   const heatVisibleRef = useRef(true);
-  const heatAvailableRef = useRef(false);
   const lastCenteredRef = useRef<number | null>(null);
+  const didInitialCenterRef = useRef(false);
+  const [ready, setReady] = useState(false);
 
-  // Latest props for Leaflet handlers registered once.
+  // Latest props for Leaflet handlers registered once. Updated in an
+  // effect (not during render) so discarded concurrent renders cannot
+  // leave stale values behind.
   const latestRef = useRef(props);
-  latestRef.current = props;
-  const callbacksRef = useRef({
-    onSelectPanorama,
-    onShiftClickPanorama,
-    onAddPanoramaAt,
-    onManualConnection,
-    onStartTour,
-    onStopTour,
-    onContextMenuPoint,
-    resolveStreetName,
+  useEffect(() => {
+    latestRef.current = props;
   });
-  callbacksRef.current = {
-    onSelectPanorama,
-    onShiftClickPanorama,
-    onAddPanoramaAt,
-    onManualConnection,
-    onStartTour,
-    onStopTour,
-    onContextMenuPoint,
-    resolveStreetName,
-  };
 
-  const refreshHeat = useRef(() => {});
-  refreshHeat.current = () => {
+  const { panoramas, currentPanoramaId } = props;
+
+  const refreshHeat = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !heatAvailableRef.current) return;
+    const HeatLayerCtor = heatCtorRef.current;
+    const wrap = heatWrapRef.current;
+    if (!map || !HeatLayerCtor) return;
+    const current = latestRef.current;
+    const points = heatmapPoints(current.panoramas, current.currentPanoramaId);
+    // The toggle exists only when there is data to show (ticket AC).
+    if (wrap) wrap.style.display = points.length > 0 ? "" : "none";
     if (heatLayerRef.current) {
-      map.removeLayer(heatLayerRef.current);
+      map.removeLayer(heatLayerRef.current as never);
       heatLayerRef.current = null;
     }
-    const current = latestRef.current;
-    const layer = L.heatLayer(
-      heatmapPoints(current.panoramas, current.currentPanoramaId),
-      {
-        radius: 25,
-        blur: 15,
-        maxZoom: 18,
-        minOpacity: 0.05,
-        gradient: { ...HEAT_GRADIENT },
-      },
-    );
+    if (points.length === 0) return;
+    const layer = new HeatLayerCtor(points, {
+      radius: 25,
+      blur: 15,
+      maxZoom: 18,
+      minOpacity: 0.05,
+      gradient: { ...HEAT_GRADIENT },
+    });
     heatLayerRef.current = layer;
     if (heatVisibleRef.current) layer.addTo(map);
-  };
+  }, []);
 
-  // --- Map init (once) ------------------------------------------------------
+  // --- Map init (once, async leaflet load) ------------------------------------
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || mapRef.current) return;
+    if (!container) return;
+    // Reset per-mount state (a StrictMode remount reuses these refs).
+    markersRef.current.clear();
+    linesRef.current = [];
+    heatVisibleRef.current = true;
+    didInitialCenterRef.current = false;
+    lastCenteredRef.current = null;
 
-    const first = firstValidPanorama(latestRef.current.panoramas);
-    const map = L.map(container, { maxZoom: 23 }).setView(
-      first
-        ? [first.lat, first.lng]
-        : [DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng],
-      first ? FOCUS_ZOOM : DEFAULT_ZOOM,
-    );
-    mapRef.current = map;
-
-    const baseMaps: Record<string, L.TileLayer> = {};
-    for (const def of BASE_LAYERS) {
-      baseMaps[def.name] = L.tileLayer(def.url, {
-        attribution: def.attribution,
-        maxZoom: def.maxZoom,
-      });
-    }
-    baseMaps[DEFAULT_BASE_LAYER]?.addTo(map);
-    L.control.layers(baseMaps).addTo(map);
-    L.control.scale().addTo(map);
-
-    const cluster = L.markerClusterGroup();
-    cluster.addTo(map);
-    clusterRef.current = cluster;
-
-    map.on("contextmenu", (event: L.LeafletMouseEvent) => {
-      const point: LatLng = { lat: event.latlng.lat, lng: event.latlng.lng };
-      const cb = callbacksRef.current;
-
-      const root = document.createElement("div");
-      root.className = "pano-map-popup";
-      const title = document.createElement("strong");
-      title.textContent = "Map Editor";
-      root.append(title);
-      const coords = document.createElement("div");
-      coords.textContent = `Lat: ${point.lat.toFixed(6)} · Lng: ${point.lng.toFixed(6)}`;
-      root.append(coords);
-      const address = document.createElement("div");
-      address.textContent = "Location: …";
-      root.append(address);
-      if (cb.resolveStreetName) {
-        cb.resolveStreetName(point).then(
-          (name) => {
-            address.textContent = `Location: ${name ?? "Unknown Location"}`;
-          },
-          () => {
-            address.textContent = "Location: Unknown Location";
-          },
-        );
-      }
-
-      const addButton = (
-        label: string,
-        action: (() => void) | undefined,
-      ): void => {
-        if (!action) return;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.addEventListener("click", () => {
-          map.closePopup();
-          action();
-        });
-        root.append(document.createElement("br"));
-        root.append(button);
-      };
-
-      addButton(
-        "Add New Panorama Here",
-        cb.onAddPanoramaAt ? () => cb.onAddPanoramaAt?.(point) : undefined,
-      );
-      addButton(
-        "Create Manual Connection",
-        cb.onManualConnection ? () => cb.onManualConnection?.() : undefined,
-      );
-      const current = latestRef.current;
-      if (current.currentPanoramaId !== null && current.panoramas.length > 1) {
-        addButton(
-          "Start Tour From Current Panorama",
-          cb.onStartTour ? () => cb.onStartTour?.() : undefined,
-        );
-      }
-      if (current.tourActive) {
-        addButton(
-          "Stop Current Tour",
-          cb.onStopTour ? () => cb.onStopTour?.() : undefined,
-        );
-      }
-
-      L.popup().setLatLng([point.lat, point.lng]).setContent(root).openOn(map);
-      cb.onContextMenuPoint?.(point);
-    });
-
-    // Stop Tour control (legacy map.js). Typed Control subclass because
-    // @types/leaflet has no L.control() factory.
-    class StopTourControl extends L.Control {
-      onAdd(): HTMLElement {
-        const wrap = L.DomUtil.create("div", "leaflet-bar");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "pano-map-control-btn is-danger";
-        button.textContent = "Stop Tour";
-        button.title = "Stop current tour";
-        button.addEventListener("click", () => {
-          callbacksRef.current.onStopTour?.();
-          map.closePopup();
-        });
-        wrap.append(button);
-        return wrap;
-      }
-    }
-    new StopTourControl({ position: "topleft" }).addTo(map);
-
-    // Heat layer: lazy plugin (registers L.heatLayer), toggle control.
     let cancelled = false;
-    import("leaflet.heat")
-      .then(() => {
-        if (cancelled || typeof L.heatLayer !== "function") return;
-        heatAvailableRef.current = true;
+
+    (async () => {
+      const [leafletMod, clusterMod] = await Promise.all([
+        import("leaflet"),
+        import("leaflet.markercluster"),
+      ]);
+      if (cancelled) return;
+      const L: LeafletModule = leafletMod;
+      leafletRef.current = L;
+
+      const first = firstValidPanorama(latestRef.current.panoramas);
+      const map = L.map(container, { maxZoom: 23 }).setView(
+        first
+          ? [first.lat, first.lng]
+          : [DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng],
+        first ? FOCUS_ZOOM : DEFAULT_ZOOM,
+      );
+      mapRef.current = map;
+      if (first) didInitialCenterRef.current = true;
+
+      const baseMaps: Record<
+        string,
+        ReturnType<LeafletModule["tileLayer"]>
+      > = {};
+      for (const def of BASE_LAYERS) {
+        baseMaps[def.name] = L.tileLayer(def.url, {
+          attribution: def.attribution,
+          maxZoom: def.maxZoom,
+        });
+      }
+      baseMaps[DEFAULT_BASE_LAYER]?.addTo(map);
+      L.control.layers(baseMaps).addTo(map);
+      L.control.scale().addTo(map);
+
+      const cluster =
+        new clusterMod.MarkerClusterGroup() as unknown as ClusterGroupLike;
+      cluster.addTo(map);
+      clusterRef.current = cluster;
+
+      map.on(
+        "contextmenu",
+        (event: { latlng: { lat: number; lng: number } }) => {
+          const point: LatLng = {
+            lat: event.latlng.lat,
+            lng: event.latlng.lng,
+          };
+          const cb = latestRef.current;
+
+          const root = document.createElement("div");
+          root.className = "pano-map-popup";
+          const title = document.createElement("strong");
+          title.textContent = "Map Editor";
+          root.append(title);
+          const coords = document.createElement("div");
+          coords.textContent = `Lat: ${point.lat.toFixed(6)} · Lng: ${point.lng.toFixed(6)}`;
+          root.append(coords);
+          const streetLine = document.createElement("div");
+          streetLine.textContent = cb.resolveStreetName
+            ? "Street: …"
+            : "Street: —";
+          root.append(streetLine);
+          if (cb.resolveStreetName) {
+            cb.resolveStreetName(point).then(
+              (name) => {
+                // Popup may have closed (content detached) while awaiting.
+                if (root.isConnected) {
+                  streetLine.textContent = `Street: ${name ?? "Unknown Location"}`;
+                }
+              },
+              () => {
+                if (root.isConnected) {
+                  streetLine.textContent = "Street: Unknown Location";
+                }
+              },
+            );
+          }
+
+          const addButton = (
+            label: string,
+            action: (() => void) | undefined,
+          ): void => {
+            if (!action) return;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = label;
+            button.addEventListener("click", () => {
+              map.closePopup();
+              action();
+            });
+            root.append(document.createElement("br"));
+            root.append(button);
+          };
+
+          addButton(
+            "Add New Panorama Here",
+            cb.onAddPanoramaAt ? () => cb.onAddPanoramaAt?.(point) : undefined,
+          );
+          addButton(
+            "Create Manual Connection",
+            cb.onManualConnection ? () => cb.onManualConnection?.() : undefined,
+          );
+          if (cb.currentPanoramaId !== null && cb.panoramas.length > 1) {
+            addButton(
+              "Start Tour From Current Panorama",
+              cb.onStartTour ? () => cb.onStartTour?.() : undefined,
+            );
+          }
+          if (cb.tourActive) {
+            addButton(
+              "Stop Current Tour",
+              cb.onStopTour ? () => cb.onStopTour?.() : undefined,
+            );
+          }
+
+          L.popup()
+            .setLatLng([point.lat, point.lng])
+            .setContent(root)
+            .openOn(map);
+          cb.onContextMenuPoint?.(point);
+        },
+      );
+
+      // Stop Tour control (legacy map.js). Typed Control subclass because
+      // @types/leaflet has no callable L.control() factory for plain controls.
+      class StopTourControl extends L.Control {
+        onAdd(): HTMLElement {
+          const wrap = L.DomUtil.create("div", "leaflet-bar");
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "pano-map-control-btn is-danger";
+          button.textContent = "Stop Tour";
+          button.title = "Stop current tour";
+          button.addEventListener("click", () => {
+            latestRef.current.onStopTour?.();
+            map.closePopup();
+          });
+          wrap.append(button);
+          return wrap;
+        }
+      }
+      new StopTourControl({ position: "topleft" }).addTo(map);
+
+      setReady(true);
+
+      // Heat layer: lazy plugin class (leaflet.heat v1), toggle control
+      // shown only when heat data exists (see refreshHeat).
+      try {
+        const heatMod = await import("leaflet.heat");
+        if (cancelled) return;
+        heatCtorRef.current = heatMod.HeatLayer as unknown as HeatLayerCtor;
+
         class HeatControl extends L.Control {
           onAdd(): HTMLElement {
             const wrap = L.DomUtil.create("div", "leaflet-bar");
+            heatWrapRef.current = wrap;
             const button = document.createElement("button");
             button.type = "button";
             button.className = "pano-map-control-btn";
@@ -277,36 +344,48 @@ export function PanoramaMap(props: PanoramaMapProps) {
                 "aria-pressed",
                 String(heatVisibleRef.current),
               );
-              refreshHeat.current();
+              refreshHeat();
             });
             wrap.append(button);
             return wrap;
           }
         }
         new HeatControl({ position: "topright" }).addTo(map);
-        refreshHeat.current();
-      })
-      .catch(() => {
-        // Heat layer is optional (legacy warned + disabled it the same way).
-      });
+        refreshHeat();
+      } catch {
+        // Legacy map.js warned and disabled the heatmap when the plugin
+        // was unavailable; do the same (no silent failure).
+        console.warn("Leaflet.heat plugin not available. Heatmap disabled.");
+      }
+    })().catch((err: unknown) => {
+      if (!cancelled) {
+        console.warn(
+          `Failed to load the map: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
 
     return () => {
       cancelled = true;
       heatLayerRef.current = null;
+      heatCtorRef.current = null;
+      heatWrapRef.current = null;
       clusterRef.current = null;
-      map.remove();
+      leafletRef.current = null;
+      const map = mapRef.current;
       mapRef.current = null;
+      map?.remove();
       lastCenteredRef.current = null;
+      setReady(false);
     };
-    // Map is created once per mount; data effects below keep it in sync.
-  }, []);
+  }, [refreshHeat]);
 
-  // --- Markers + lines + heat data -------------------------------------------
-  const { panoramas, currentPanoramaId } = props;
+  // --- Markers + lines + heat data --------------------------------------------
   useEffect(() => {
+    const L = leafletRef.current;
     const map = mapRef.current;
     const cluster = clusterRef.current;
-    if (!map || !cluster) return;
+    if (!ready || !L || !map || !cluster) return;
 
     cluster.clearLayers();
     markersRef.current.clear();
@@ -315,13 +394,13 @@ export function PanoramaMap(props: PanoramaMapProps) {
 
     for (const pano of validPanoramas(panoramas)) {
       const marker = L.marker([pano.lat, pano.lng], {
-        icon: iconFor(markerState(pano, pano.id === currentPanoramaId)),
+        icon: iconFor(L, markerState(pano, pano.id === currentPanoramaId)),
         title: pano.filename,
       });
-      marker.on("click", (event: L.LeafletMouseEvent) => {
-        const cb = callbacksRef.current;
+      marker.on("click", (event: { originalEvent?: unknown }) => {
+        const cb = latestRef.current;
         const shift = Boolean(
-          (event.originalEvent as MouseEvent | undefined)?.shiftKey,
+          (event.originalEvent as { shiftKey?: boolean } | undefined)?.shiftKey,
         );
         if (shift && cb.onShiftClickPanorama) {
           cb.onShiftClickPanorama(pano.id);
@@ -345,30 +424,33 @@ export function PanoramaMap(props: PanoramaMapProps) {
       linesRef.current.push(polyline);
     }
 
-    refreshHeat.current();
-  }, [panoramas, currentPanoramaId]);
-
-  // --- Highlight current marker ----------------------------------------------
-  useEffect(() => {
-    const byId = new Map(panoramas.map((p) => [p.id, p]));
-    for (const [id, marker] of markersRef.current) {
-      const pano = byId.get(id);
-      if (!pano) continue;
-      marker.setIcon(iconFor(markerState(pano, id === currentPanoramaId)));
+    // Async-arriving panoramas: centre on the first valid one once.
+    if (!didInitialCenterRef.current && currentPanoramaId === null) {
+      const first = firstValidPanorama(panoramas);
+      if (first) {
+        didInitialCenterRef.current = true;
+        map.setView([first.lat, first.lng], FOCUS_ZOOM);
+      }
     }
-    refreshHeat.current();
-  }, [panoramas, currentPanoramaId]);
 
-  // --- Pan to externally selected panorama ------------------------------------
+    refreshHeat();
+  }, [ready, panoramas, currentPanoramaId, refreshHeat]);
+
+  // --- Pan to externally selected panorama -------------------------------------
+  // (Legacy loadPanorama also recentred the map on the viewed panorama.)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || currentPanoramaId === null) return;
+    if (currentPanoramaId === null) {
+      lastCenteredRef.current = null;
+      return;
+    }
+    if (!ready || !map) return;
     if (lastCenteredRef.current === currentPanoramaId) return;
     const pano = panoramas.find((p) => p.id === currentPanoramaId);
     if (!pano || !isValidLatLng(pano)) return;
     lastCenteredRef.current = currentPanoramaId;
     map.panTo([pano.lat, pano.lng]);
-  }, [currentPanoramaId, panoramas]);
+  }, [ready, currentPanoramaId, panoramas]);
 
   return (
     <div
