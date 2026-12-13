@@ -81,6 +81,7 @@ export interface StreetviewerState {
   log: (message: string) => void;
   clearImportFailures: () => void;
   clearNotice: () => void;
+  showNotice: (message: string) => void;
   setError: (message: string | null) => void;
   refreshPanoramas: () => void;
   persistNow: () => Promise<void>;
@@ -153,6 +154,8 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   clearImportFailures: () => set({ importFailures: [] }),
 
   clearNotice: () => set({ notice: null }),
+
+  showNotice: (message) => set({ notice: message }),
 
   refreshPanoramas: () => {
     if (!repository) return;

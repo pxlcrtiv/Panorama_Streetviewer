@@ -14,7 +14,7 @@ export default function AppError({
   }, [error]);
 
   return (
-    <main style={{ padding: "2rem", fontFamily: "system-ui, sans-serif" }}>
+    <main className="app-boundary" role="alert">
       <h1>Something went wrong</h1>
       <p>
         The panorama viewer hit an unexpected error. Your project file on disk

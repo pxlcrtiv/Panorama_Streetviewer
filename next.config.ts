@@ -1,15 +1,20 @@
 import type { NextConfig } from "next";
 
+// Content-Security-Policy. Residual 'unsafe-inline' in script-src/style-src
+// is required by Next.js inline hydration bootstrap and Leaflet's inline
+// styles; a nonce-based policy (via proxy middleware) is future work.
+// Everything else is pinned: tiles only from the enumerated public tile
+// hosts (as images), fetches same-origin only (Nominatim is reached
+// server-side via /api/geocode), no plugins/objects.
 const contentSecurityPolicy = [
   "default-src 'self'",
-  // Next hydration inline scripts + sql.js WebAssembly instantiation.
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-  // Leaflet sets inline styles on map panes/controls.
   "style-src 'self' 'unsafe-inline'",
-  // Map tiles from public servers; panorama images are blob:/data:.
-  "img-src 'self' data: blob: https:",
-  "connect-src 'self' https://nominatim.openstreetmap.org https://server.arcgisonline.com https://mt1.google.com https://basemap.nationalmap.gov https://*.tile.openstreetmap.org",
+  "img-src 'self' data: blob: https://server.arcgisonline.com https://mt1.google.com https://basemap.nationalmap.gov https://*.tile.openstreetmap.org",
+  "connect-src 'self'",
   "font-src 'self' data:",
+  "object-src 'none'",
+  "worker-src 'self' blob:",
   "frame-ancestors 'self'",
   "base-uri 'self'",
   "form-action 'self'",

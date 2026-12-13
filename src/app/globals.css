@@ -14,3 +14,14 @@ body {
   background-color: #222;
   color: #eee;
 }
+
+.app-boundary {
+  padding: 2rem;
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    Arial,
+    sans-serif;
+}

@@ -76,7 +76,7 @@ orients the camera toward it. Navigating off the path stops the tour.
 
 ### Data
 
-- Projects are SQLite databases (`panoramas`, `connections`, `locations`
+- Projects are SQLite files (`panoramas`, `connections`, `locations`
   tables) — the same schema as the legacy app, so old files open directly.
 - Your working project **autosaves in the browser** (IndexedDB) and is
   restored on reload. Use Export to save/share a file.
@@ -96,7 +96,7 @@ src/
     pathfinder.ts   navigation graph + Dijkstra
     tour.ts         pure tour state machine
     exif.ts         EXIF GPS/heading extraction (exifr)
-    geocode.ts      queued Nominatim client + address formatting
+    geocode.ts      queued Nominatim client + Street-name formatting
     viewerMath.ts   drag/zoom/double-click math
     mapMath.ts      marker states, connection lines, heat points
     demo.ts         built-in demo tour (synthetic panoramas)
@@ -143,8 +143,9 @@ npx playwright install chromium && npm run test:e2e # browser gates
   the info panel and the debug log (`?debug=1`).
 - **Street says "Unknown Location"?** Reverse geocoding is best-effort;
   failures are not cached and retry on the next visit.
-- **Map tiles blank?** Check network access to the tile servers (Esri,
-  Google, OSM, USGS) — the app itself works offline once tiles are cached.
+- **Map tiles blank?** Tiles load from public Esri/Google/OSM/USGS
+  servers and need network access; the app itself (viewer, tours, saved
+  projects) works fully offline.
 
 ## License
 

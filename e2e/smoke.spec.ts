@@ -12,7 +12,13 @@ const IGNORED_CONSOLE_PATTERNS = [
   /google\.com/i,
   /nationalmap\.gov/i,
   /nominatim/i,
-  /Failed to load resource/i,
+];
+
+const TILE_HOSTS = [
+  "tile.openstreetmap.org",
+  "arcgisonline.com",
+  "google.com",
+  "nationalmap.gov",
 ];
 
 function collectPageErrors(page: Page): string[] {
@@ -22,6 +28,12 @@ function collectPageErrors(page: Page): string[] {
     if (msg.type() !== "error") return;
     const text = msg.text();
     if (IGNORED_CONSOLE_PATTERNS.some((re) => re.test(text))) return;
+    // Generic resource-load failures are ignored ONLY when the failing
+    // URL is a public tile server; app/CSP/wasm failures still surface.
+    if (/Failed to load resource/i.test(text)) {
+      const url = msg.location().url;
+      if (TILE_HOSTS.some((h) => url.includes(h))) return;
+    }
     errors.push(`console: ${text}`);
   });
   return errors;
@@ -59,7 +71,9 @@ test("home loads the demo tour with viewer canvas, map, and navigation", async (
 
   // Map: Leaflet container exists (tiles may still be loading).
   await expect(page.locator(".leaflet-container")).toBeVisible();
-  await expect(page.locator(".leaflet-marker-icon").first()).toBeAttached();
+  await expect(page.locator(".leaflet-marker-icon").first()).toBeVisible({
+    timeout: 15_000,
+  });
 
   // Dragging in the viewer rotates the compass dial.
   const compass = page.locator(".pv-compass-inner");
@@ -87,7 +101,8 @@ test("home loads the demo tour with viewer canvas, map, and navigation", async (
     .getByRole("button", { name: /Go to panorama/i })
     .first()
     .click();
-  await expect(page.locator(".info-panel")).toContainText(/demo-[24]-/, {
+  // demo-1 connects only to demo-2, so the arrow must land exactly there.
+  await expect(page.locator(".info-panel")).toContainText("demo-2-market.jpg", {
     timeout: 10_000,
   });
 
