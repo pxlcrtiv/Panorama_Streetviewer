@@ -34,6 +34,9 @@ describe("GET /api/geocode", () => {
     const calledUrl = String(fetchMock.mock.calls[0]?.[0]);
     expect(calledUrl).toContain("nominatim.openstreetmap.org/reverse");
     expect(calledUrl).toContain("lat=39.76");
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const headers = init?.headers as Record<string, string> | undefined;
+    expect(headers?.["User-Agent"]).toContain("PanoramaStreetviewer");
   });
 
   it("maps upstream failures to 502 and passes 429 through", async () => {

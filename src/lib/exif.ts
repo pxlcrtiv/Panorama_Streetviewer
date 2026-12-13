@@ -2,6 +2,14 @@
  * EXIF GPS/heading extraction (replaces the legacy exif-js CDN + the
  * hand-rolled `loadImageWithExif` in db.js).
  *
+ * Deviations from legacy `loadImageWithExif` (db.js), all deliberate:
+ *  - heading is normalised to [0, 360) (CONTEXT.md) and `null` when absent
+ *    (legacy stored 0, indistinguishable from a real north heading);
+ *  - DMS without a hemisphere ref yields null coordinates (legacy also
+ *    required the ref; silently assuming N/E would flip S/W points);
+ *  - exifr's computed latitude/longitude are preferred over raw DMS;
+ *  - each axis is range-checked independently (lat ±90, lng ±180).
+ *
  * Two layers:
  *  - pure normalisers (`rationalToNumber`, `dmsToDecimalDegrees`,
  *    `normalizeExifGps`) — unit-tested against exif-js/exifr raw shapes;
@@ -10,6 +18,7 @@
  *    treated missing GPS as a warning and substituted defaults).
  */
 import exifr from "exifr";
+import { normalizeDegrees } from "@/lib/geo";
 
 export interface ExifGps {
   latitude: number | null;
@@ -53,13 +62,14 @@ export function rationalToNumber(value: unknown): number | null {
   return null;
 }
 
-function refSign(ref: unknown): 1 | -1 {
+function refSign(ref: unknown): 1 | -1 | null {
   let text: unknown = ref;
   if (text !== null && typeof text === "object" && "value" in text) {
     text = (text as { value: unknown }).value;
   }
-  if (typeof text === "string" && (text === "S" || text === "W")) return -1;
-  return 1;
+  if (text === "S" || text === "W") return -1;
+  if (text === "N" || text === "E") return 1;
+  return null;
 }
 
 /** Degrees-minutes-seconds array + hemisphere ref -> decimal degrees. */
@@ -69,7 +79,9 @@ export function dmsToDecimalDegrees(dms: unknown, ref: unknown): number | null {
   const minutes = rationalToNumber(dms[1]);
   const seconds = rationalToNumber(dms[2]);
   if (degrees === null || minutes === null || seconds === null) return null;
-  const result = (degrees + minutes / 60 + seconds / 3600) * refSign(ref);
+  const sign = refSign(ref);
+  if (sign === null) return null;
+  const result = (degrees + minutes / 60 + seconds / 3600) * sign;
   return Number.isFinite(result) ? result : null;
 }
 
@@ -87,21 +99,32 @@ export function normalizeExifGps(
 ): ExifGps {
   if (!tags) return { ...NO_GPS };
 
-  const latitude =
-    inRange(rationalToNumber(tags.latitude), -90, 90) ??
-    inRange(
-      dmsToDecimalDegrees(tags.GPSLatitude, tags.GPSLatitudeRef),
-      -90,
-      90,
-    );
-  const longitude =
-    inRange(rationalToNumber(tags.longitude), -180, 180) ??
-    inRange(
-      dmsToDecimalDegrees(tags.GPSLongitude, tags.GPSLongitudeRef),
-      -180,
-      180,
-    );
-  const heading = rationalToNumber(tags.GPSImgDirection);
+  const coordinate = (
+    valueKey: string,
+    dmsKey: string,
+    refKey: string,
+    min: number,
+    max: number,
+  ): number | null =>
+    inRange(rationalToNumber(tags[valueKey]), min, max) ??
+    inRange(dmsToDecimalDegrees(tags[dmsKey], tags[refKey]), min, max);
+
+  const latitude = coordinate(
+    "latitude",
+    "GPSLatitude",
+    "GPSLatitudeRef",
+    -90,
+    90,
+  );
+  const longitude = coordinate(
+    "longitude",
+    "GPSLongitude",
+    "GPSLongitudeRef",
+    -180,
+    180,
+  );
+  const rawHeading = rationalToNumber(tags.GPSImgDirection);
+  const heading = rawHeading === null ? null : normalizeDegrees(rawHeading);
 
   return { latitude, longitude, heading };
 }

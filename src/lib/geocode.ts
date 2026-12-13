@@ -9,8 +9,15 @@
  * Coordinate policy: non-finite or out-of-range input resolves `null`
  * without a request. (Legacy additionally special-cased Null Island (0,0)
  * — dropped: (0,0) is a real, if unpopulated, location.)
+ *
+ * Deviations from the legacy queue (utils.js), deliberate: spacing is
+ * 1000 ms (Nominatim's documented 1 req/s) instead of 1500 ms; retries are
+ * unified to `maxAttempts` total for 429/5xx/network errors (legacy: 429×5,
+ * 5xx×3, network errors rejected immediately) with back-off
+ * `minIntervalMs * attempt`.
  */
 import { isValidLatLng } from "@/lib/geo";
+import type { LatLng } from "@/lib/types";
 
 export interface NominatimReverseResult {
   display_name?: string;
@@ -50,8 +57,7 @@ export interface ReverseGeocoderOptions {
 
 export interface ReverseGeocoder {
   reverseGeocode(
-    lat: number,
-    lng: number,
+    point: LatLng,
     options?: { signal?: AbortSignal },
   ): Promise<ReverseGeocodeResult | null>;
   clearCache(): void;
@@ -68,6 +74,66 @@ function abortError(signal: AbortSignal): Error {
   return err;
 }
 
+/** Sleep that rejects promptly when the caller's signal aborts. */
+function sleepAbortable(
+  ms: number,
+  sleep: (ms: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    sleep(ms).then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+/** Reject when the signal aborts, without cancelling the underlying job. */
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+function parseRetryAfterMs(response: Response): number {
+  const raw = response.headers.get("retry-after");
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 0;
+}
+
+// Queue state is module-shared: Nominatim's 1 req/s policy applies per
+// client (this app), so separate ReverseGeocoder instances must not be
+// able to fire requests in parallel by being created separately.
+let sharedTail: Promise<unknown> = Promise.resolve();
+let sharedHasRequested = false;
+
 export function createReverseGeocoder(
   options: ReverseGeocoderOptions = {},
 ): ReverseGeocoder {
@@ -80,26 +146,34 @@ export function createReverseGeocoder(
   const sleep = options.sleep ?? defaultSleep;
   const cacheMaxEntries = options.cacheMaxEntries ?? 512;
 
-  const cache = new Map<string, ReverseGeocodeResult | null>();
-  let tail: Promise<unknown> = Promise.resolve();
-  let hasRequested = false;
+  // Cache stores the in-flight promise so concurrent calls for the same
+  // coordinate share one request (legacy had no cache at all). Failures
+  // are evicted below, so a later call retries afresh.
+  const cache = new Map<string, Promise<ReverseGeocodeResult | null>>();
 
   async function requestWithRetries(
-    lat: number,
-    lng: number,
+    point: LatLng,
     signal?: AbortSignal,
   ): Promise<ReverseGeocodeResult | null> {
-    const url = `${baseUrl}?format=jsonv2&lat=${lat}&lng=${lng}&zoom=18`;
+    const { lat, lng } = point;
+    // Nominatim's parameter is `lon`; our proxy accepts both, so direct
+    // and proxied modes share this URL shape.
+    const url = `${baseUrl}?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18`;
+    let retryAfterMs = 0;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (signal?.aborted) throw abortError(signal);
       if (attempt > 1) {
-        await sleep(minIntervalMs * attempt);
-      } else if (hasRequested) {
-        await sleep(minIntervalMs);
+        await sleepAbortable(
+          Math.max(minIntervalMs * attempt, retryAfterMs),
+          sleep,
+          signal,
+        );
+      } else if (sharedHasRequested) {
+        await sleepAbortable(minIntervalMs, sleep, signal);
       }
       if (signal?.aborted) throw abortError(signal);
-      hasRequested = true;
+      sharedHasRequested = true;
 
       let response: Response;
       try {
@@ -137,35 +211,38 @@ export function createReverseGeocoder(
           `reverse geocoding failed for ${lat},${lng}: HTTP ${response.status}`,
         );
       }
+      retryAfterMs = parseRetryAfterMs(response);
     }
     // Unreachable: the loop either returns or throws on its last attempt.
     throw new GeocodeError(`reverse geocoding failed for ${lat},${lng}`);
   }
 
   return {
-    reverseGeocode(lat, lng, callOptions = {}) {
-      if (!isValidLatLng({ lat, lng })) return Promise.resolve(null);
+    reverseGeocode(point, callOptions = {}) {
+      if (!isValidLatLng(point)) return Promise.resolve(null);
+      const { lat, lng } = point;
       const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
       const cached = cache.get(key);
-      if (cached !== undefined) return Promise.resolve(cached);
+      if (cached) return raceWithAbort(cached, callOptions.signal);
 
-      const run = async (): Promise<ReverseGeocodeResult | null> => {
-        const result = await requestWithRetries(lat, lng, callOptions.signal);
-        cache.set(key, result);
-        if (cache.size > cacheMaxEntries) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
-        return result;
-      };
+      const run = (): Promise<ReverseGeocodeResult | null> =>
+        requestWithRetries(point, callOptions.signal);
 
       // Serial queue: each job waits for the previous one to settle.
-      const job = tail.then(run, run);
-      tail = job.then(
+      const job = sharedTail.then(run, run);
+      sharedTail = job.then(
         () => undefined,
         () => undefined,
       );
-      return job;
+      cache.set(key, job);
+      if (cache.size > cacheMaxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined && oldest !== key) cache.delete(oldest);
+      }
+      job.catch(() => {
+        if (cache.get(key) === job) cache.delete(key);
+      });
+      return raceWithAbort(job, callOptions.signal);
     },
     clearCache() {
       cache.clear();
@@ -175,11 +252,16 @@ export function createReverseGeocoder(
 
 /**
  * Format a Nominatim result into a short Street name.
- * Port of legacy `formatAddressFromNominatim` (utils.js), cleaned up:
- * the legacy junction-name block had an empty body (dead code) and a
- * mixed &&/|| condition; both dropped.
+ * Port of legacy `formatAddressFromNominatim` (utils.js). Deviations,
+ * deliberate: the legacy junction-name block (empty body, mixed &&/||)
+ * is dropped; when `address` components are absent we fall back to
+ * display_name segments (legacy returned "Unknown Location" whenever
+ * `address` was missing, discarding a usable display_name); parts are
+ * de-duplicated throughout (legacy only popped one trailing duplicate);
+ * the last-segment country trim is narrowed to 2–3-letter codes (legacy
+ * also stripped capitalised place names like "France").
  */
-export function formatAddress(
+export function formatStreetName(
   input: NominatimReverseResult | ReverseGeocodeResult | null | undefined,
 ): string {
   if (!input) return "Unknown Location";

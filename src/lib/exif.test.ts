@@ -97,6 +97,17 @@ describe("normalizeExifGps", () => {
     });
   });
 
+  it("normalises heading into [0, 360) and nulls a missing heading", () => {
+    expect(normalizeExifGps({ GPSImgDirection: 370 }).heading).toBe(10);
+    expect(normalizeExifGps({ GPSImgDirection: -10 }).heading).toBe(350);
+    expect(normalizeExifGps({}).heading).toBeNull();
+  });
+
+  it("returns null coordinates for DMS without a hemisphere ref", () => {
+    expect(normalizeExifGps({ GPSLatitude: [33, 51, 0] }).latitude).toBeNull();
+    expect(dmsToDecimalDegrees([33, 51, 0], undefined)).toBeNull();
+  });
+
   it("rejects computed coordinates outside lat/lng ranges", () => {
     const gps = normalizeExifGps({ latitude: 123, longitude: -84.19 });
     expect(gps.latitude).toBeNull();
