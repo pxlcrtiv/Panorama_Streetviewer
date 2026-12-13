@@ -543,6 +543,16 @@ export const PanoramaViewer = forwardRef<
   );
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // Interactive overlays (directional-arrow buttons) must receive their
+    // own clicks: starting a drag (and setPointerCapture on the root)
+    // would retarget the pointerup/click away from the button.
+    if (
+      (event.target as HTMLElement).closest(
+        "button, a, input, select, textarea",
+      )
+    ) {
+      return;
+    }
     if (dragRef.current) return;
     tweenRef.current = null;
     dragRef.current = {

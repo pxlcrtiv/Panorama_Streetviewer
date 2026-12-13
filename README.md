@@ -1,221 +1,151 @@
-# Streetviewer
+# 360° Panorama Viewer with Smart Navigation
 
-## Next.js rewrite (in progress)
+Explore panoramic imagery with advanced navigation — similar to Google
+Street View, but driven by your own panorama photos: view them in 3D, find
+them on a map, auto-connect nearby shots, and take guided tours along the
+shortest path between any two panoramas.
 
-This repository is being rewritten as a production **Next.js (App Router) +
-TypeScript** application — see the [rewrite epic #2](https://github.com/pxlcrtiv/Panorama_Streetviewer/issues/2).
-The legacy static files (`index.html`, `admin.html`, `viewer.js`, …) remain
-in the repo until the rewrite reaches parity (final ticket), but all new
-work happens in `src/`.
+Built with **Next.js (App Router) + TypeScript**. The previous static
+HTML/JS implementation lives in git history (pre-rewrite commits); project
+files (`.sqlite`) created by either version are fully compatible.
 
-Run the new app locally (Node ≥ 20.9):
+## Quick start
+
+Prerequisites: Node.js ≥ 20.9.
 
 ```bash
 npm install
-npm run dev        # http://localhost:3000  (GET /api/health for status)
-npm run build      # production build
-npm run start      # serve the production build
-npm run lint       # eslint
-npm run typecheck  # tsc --noEmit (strict)
-npm run test       # vitest unit tests
+npm run dev        # http://localhost:3000
 ```
 
-## 360° Panorama Viewer with Smart Navigation
+Open the app and click **Load Demo Tour** to explore four synthetic
+panoramas with no setup. Or load an existing project file
+(`panoramas.sqlite`), or switch to **Admin mode** (`/admin`) to import your
+own 360° images.
 
-A powerful, interactive web application that enables users to explore panoramic imagery with advanced navigation capabilities, similar to Google Street View but with custom functionality and enhanced control.
+## Scripts
 
-## Table of Contents
+| Script                 | Description                              |
+| ---------------------- | ---------------------------------------- |
+| `npm run dev`          | Development server                       |
+| `npm run build`        | Production build                         |
+| `npm run start`        | Serve the production build               |
+| `npm run lint`         | ESLint                                   |
+| `npm run typecheck`    | TypeScript (strict, `--noEmit`)          |
+| `npm run test`         | Vitest unit/component tests              |
+| `npm run test:e2e`     | Playwright browser tests (needs a build) |
+| `npm run format:check` | Prettier check                           |
 
-- [Features](#features)
-- [Project Structure](#project-structure)
-- [Technologies Used](#technologies-used)
-- [Getting Started](#getting-started)
-- [Usage Guide](#usage-guide)
-- [Admin Interface](#admin-interface)
-- [Data Management](#data-management)
-- [Customization](#customization)
-- [Troubleshooting](#troubleshooting)
-- [Contributing](#contributing)
-- [License](#license)
+`GET /api/health` returns `{status, version, timestamp}` for uptime checks.
 
-## Features
+## Usage
 
-### Interactive 360° Viewer
-- Immersive panorama viewing experience using Three.js
-- Smooth transitions between connected panoramic images
-- Intuitive controls for panning, zooming, and rotating
-- Compass indicator for orientation
+### Viewer mode (`/`)
 
-### Smart Navigation System
-- Automated pathfinding between panorama points using Dijkstra's algorithm
-- Visual directional arrows indicating available navigation points
-- Guided tours with step-by-step navigation instructions
+- **Look around**: drag (mouse or touch), scroll to zoom, arrow keys to
+  pan, `+`/`-` to zoom. The compass (top right) rotates with your view.
+- **Map**: browse panorama locations; blue dots are connected, red dots
+  have no connections, the green dot is where you are. Click a marker (or
+  a directional arrow in the viewer) to jump there.
+- **Double-click** the viewer to advance to the next panorama in the
+  direction you're facing (click near the top/middle/bottom to skip
+  further).
 
-### Interactive Map Interface
-- Leaflet-based map with multiple base layers (OpenStreetMap, Esri Satellite, Google Satellite)
-- Cluster markers for efficient display of numerous panorama locations
-- Heatmap visualization of panorama density
-- Reverse geocoding for location information
+### Admin mode (`/admin`)
 
-### Data Management
-- SQLite database integration for storing and retrieving panorama data
-- Project import/export functionality
-- Support for EXIF data extraction from images
+Everything in viewer mode, plus:
 
-### User Experience Features
-- Loading indicators and transition effects
-- Responsive design for various screen sizes
-- Information panel displaying location details
-- Debug mode for developers
+- **Import Images**: batch-import 360° photos. EXIF GPS coordinates and
+  heading are read automatically; photos without GPS land at the default
+  centre (Dayton, OH) with small jitter. Connections are recalculated
+  automatically (closest neighbour within 50 m, plus angularly unique
+  neighbours).
+- **Right-click the map**: add a panorama at a point, create a manual
+  connection (shift-click two markers), or start/stop a guided tour.
+- **Set current heading**: store the current view direction as the
+  panorama's heading.
+- **Export**: download the project as a `.sqlite` file or as a ZIP
+  package (database + images + `manifest.json`).
 
-## Project Structure
+### Tours
+
+Right-click → _Start Tour From Current Panorama_, then shift-click the
+destination on the map. The app computes the shortest path (Dijkstra over
+the connection graph), highlights each next step with a green arrow, and
+orients the camera toward it. Navigating off the path stops the tour.
+
+### Data
+
+- Projects are SQLite databases (`panoramas`, `connections`, `locations`
+  tables) — the same schema as the legacy app, so old files open directly.
+- Your working project **autosaves in the browser** (IndexedDB) and is
+  restored on reload. Use Export to save/share a file.
+- Street names come from OpenStreetMap Nominatim via the same-origin
+  `/api/geocode` proxy (1 request/second, cached).
+
+## Architecture
 
 ```
-├── admin.html         # Administrative interface
-├── db.js              # Database management and operations
-├── index.html         # Main application entry point
-├── map.js             # Map functionality and visualization
-├── pathfinder.js      # Pathfinding and navigation logic
-├── style.css          # Styling for the application
-├── utils.js           # Utility functions
-└── viewer.js          # Panorama viewer implementation
+src/
+  app/            pages (/, /admin), api/health, api/geocode proxy
+  components/     StreetviewerShell, PanoramaViewer, PanoramaMap,
+                  InfoPanel, DebugPanel
+  lib/
+    geo.ts        haversine, bearing, cardinal directions
+    connections.ts  auto-connection rules (50 m / 90°)
+    pathfinder.ts   navigation graph + Dijkstra
+    tour.ts         pure tour state machine
+    exif.ts         EXIF GPS/heading extraction (exifr)
+    geocode.ts      queued Nominatim client + address formatting
+    viewerMath.ts   drag/zoom/double-click math
+    mapMath.ts      marker states, connection lines, heat points
+    demo.ts         built-in demo tour (synthetic panoramas)
+    store.ts        zustand app store (single state owner)
+    db/             sql.js PanoramaRepository, schema, IndexedDB autosave
 ```
 
-## Technologies Used
+Key decisions are recorded as ADRs in `docs/adr/` (start with
+`0001-sqljs-indexeddb-project-storage.md`). Domain vocabulary lives in
+`CONTEXT.md`; agent/skill configuration in `docs/agents/`.
 
-- **Frontend**: HTML5, CSS3, JavaScript
-- **Libraries**: 
-  - Three.js (3D panorama rendering)
-  - Leaflet (interactive maps)
-  - GSAP (animations and transitions)
-  - Turf.js (geospatial analysis)
-  - sql.js (SQLite database in browser)
-  - EXIF.js (image metadata extraction)
-  - FileSaver.js (file download functionality)
-  - JSZip (zip file handling)
-
-## Getting Started
-
-### Prerequisites
-- A modern web browser (Chrome, Firefox, Safari, or Edge)
-- Basic knowledge of web technologies
-- For local development: A web server (e.g., VS Code Live Server, Apache, Nginx)
-
-### Installation
-
-1. Clone or download the repository to your local machine
-2. Place the files in your web server's root directory
-3. Ensure all JavaScript files and dependencies are correctly referenced
-4. Open the application through your web server (not directly as a file)
-
-### Development Setup
-
-For a better development experience, we recommend using a local development server:
+## Deployment
 
 ```bash
-# If you have Node.js installed
-npm install -g http-server
-cd /path/to/streetviewer
-http-server
+npm run build
+npm run start        # serves on http://localhost:3000
 ```
 
-Or use the VS Code Live Server extension for instant reloading during development.
+- Self-host `public/sql-wasm.wasm` is served automatically (no CDN).
+- Optional env var: `NOMINATIM_USER_AGENT` — identifying User-Agent sent
+  to Nominatim by the geocode proxy (defaults to the GitHub repo URL).
+- Security headers including a Content-Security-Policy (tuned for map
+  tiles, blob: panorama images, and sql.js WebAssembly) are set in
+  `next.config.ts`.
 
-## Usage Guide
+## Development
 
-### Basic Navigation
-- **Panorama Viewing**: Click and drag within the viewer to rotate the view
-- **Map Interaction**: Use the map to browse available panorama locations
-- **Location Switching**: Click on markers in the map or directional arrows in the viewer
+Work happens ticket-by-ticket on branches (`feat/<ticket>-<slug>`) →
+pull request → CI (lint, format, typecheck, unit tests, build, Playwright
+E2E) → merge. Never commit directly to `main`. The rewrite epic is
+[#2](https://github.com/pxlcrtiv/Panorama_Streetviewer/issues/2).
 
-### Tour Mode
-- Select a starting point on the map
-- Choose a destination point to initiate an automated tour
-- Follow the on-screen instructions to navigate the suggested path
-
-### File Management
-- Upload custom panorama images
-- Import/export entire projects as zip files
-- Load existing databases containing panorama collections
-
-## Admin Interface
-
-The application includes a dedicated admin interface (`admin.html`) with enhanced capabilities:
-- Advanced database management
-- Bulk import/export operations
-- Debugging tools
-- Additional configuration options
-
-## Data Management
-
-### Database Structure
-The application uses an SQLite database to store panorama information, including:
-- Image metadata
-- Geographical coordinates
-- Connection information between panoramas
-- User-defined tags and categories
-
-### Importing Data
-You can import panorama data in several ways:
-- Direct image upload with automatic EXIF extraction
-- Importing an existing SQLite database
-- Loading a project zip file
-
-### Exporting Data
-Projects can be exported as:
-- SQLite database files
-- Complete zip packages including images and database
-
-## Customization
-
-### Styling
-Modify `style.css` to customize the application's appearance, including:
-- Color schemes
-- Layout proportions
-- UI element positioning
-- Animation effects
-
-### Map Layers
-You can add additional map layers by modifying the layer configuration in `map.js`.
-
-### Navigation Logic
-The pathfinding algorithm can be adjusted in `pathfinder.js` to optimize for different criteria such as distance, time, or user preferences.
+```bash
+npm run lint && npm run typecheck && npm run test   # fast gates
+npx playwright install chromium && npm run test:e2e # browser gates
+```
 
 ## Troubleshooting
 
-### Common Issues
-
-- **Panorama not loading**: Ensure the image paths are correct and the files are accessible
-- **Map not displaying**: Check your internet connection and ensure Leaflet.js is properly loaded
-- **Navigation arrows not showing**: Verify that panorama connections are correctly defined in the database
-- **Performance issues**: Reduce the number of visible markers or use lower resolution images
-
-### Debug Mode
-Enable debug mode to view additional information about the application state, including:
-- Panorama connection details
-- Database query results
-- Performance metrics
-
-## Contributing
-
-Contributions to improve Streetviewer are welcome! Please follow these steps:
-
-1. Fork the repository
-2. Create a new branch for your feature
-3. Make your changes and commit them with descriptive messages
-4. Push your changes to your fork
-5. Submit a pull request
+- **Demo tour button missing?** It only appears while the project is
+  empty; use _Load Project File_ afterwards.
+- **Panorama shows a dark viewer?** The image may lack stored image data
+  (manually added map points have none until you import photos) — check
+  the info panel and the debug log (`?debug=1`).
+- **Street says "Unknown Location"?** Reverse geocoding is best-effort;
+  failures are not cached and retry on the next visit.
+- **Map tiles blank?** Check network access to the tile servers (Esri,
+  Google, OSM, USGS) — the app itself works offline once tiles are cached.
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Acknowledgments
-
-- Three.js community for their excellent 3D rendering library
-- Leaflet contributors for the powerful mapping framework
-- All other open-source projects and libraries used in this application
-
----
-
-© 2025 Streetviewer Project. All rights reserved.
+MIT — see [LICENSE.md](LICENSE.md).

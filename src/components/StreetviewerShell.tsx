@@ -193,6 +193,9 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
 
   return (
     <div className="sv-shell">
+      <a className="sv-skip-link" href="#sv-viewer-pane">
+        Skip to panorama viewer
+      </a>
       <header className="sv-toolbar">
         <h1>360° Panorama Viewer</h1>
         <span className="sv-mode-badge">{isAdmin ? "Admin" : "Viewer"}</span>
@@ -351,7 +354,11 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
           />
         </section>
 
-        <section className="sv-viewer-pane" aria-label="Panorama viewer">
+        <section
+          className="sv-viewer-pane"
+          id="sv-viewer-pane"
+          aria-label="Panorama viewer"
+        >
           <PanoramaViewer
             ref={viewerRef}
             textureSource={textureBlob}
