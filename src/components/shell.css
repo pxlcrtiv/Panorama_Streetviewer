@@ -1,0 +1,208 @@
+/* App shell layout (map + viewer), ported from legacy .container layout. */
+
+.sv-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background-color: #222;
+  color: #eee;
+}
+
+.sv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background-color: #1a1a1a;
+  border-bottom: 1px solid #444;
+  z-index: 1200;
+}
+
+.sv-toolbar h1 {
+  font-size: 1rem;
+  margin: 0 12px 0 0;
+  font-weight: 600;
+}
+
+.sv-mode-badge {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background-color: #37474f;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.sv-toolbar button {
+  background-color: #2e7d32;
+  color: #fff;
+  border: none;
+  border-radius: 5px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.sv-toolbar button:hover:not(:disabled) {
+  background-color: #388e3c;
+}
+
+.sv-toolbar button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sv-toolbar button.secondary {
+  background-color: #37474f;
+}
+
+.sv-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background-color: #b71c1c;
+  color: #fff;
+  z-index: 1200;
+}
+
+.sv-error-banner button {
+  margin-left: auto;
+  background: none;
+  border: 1px solid #fff;
+  color: #fff;
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sv-progress {
+  padding: 6px 12px;
+  background-color: #263238;
+  font-size: 0.9em;
+}
+
+.sv-main {
+  flex: 1;
+  display: grid;
+  grid-template-rows: 40% 60%;
+  min-height: 0;
+}
+
+@media (min-width: 1024px) {
+  .sv-main {
+    grid-template-rows: none;
+    grid-template-columns: 38% 62%;
+  }
+}
+
+.sv-map-pane {
+  position: relative;
+  min-height: 0;
+  border-bottom: 2px solid #444;
+}
+
+@media (min-width: 1024px) {
+  .sv-map-pane {
+    border-bottom: none;
+    border-right: 2px solid #444;
+  }
+}
+
+.sv-viewer-pane {
+  position: relative;
+  min-height: 0;
+  background-color: #111;
+}
+
+.sv-tour-guidance {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background-color: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 999px;
+  z-index: 100;
+  font-size: 1rem;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 92%;
+}
+
+.sv-tour-guidance button {
+  background-color: #f44336;
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.sv-overlay-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: rgba(0, 0, 0, 0.92);
+  padding: 28px;
+  border-radius: 10px;
+  text-align: center;
+  box-shadow: 0 0 24px rgba(0, 0, 0, 0.6);
+  z-index: 1100;
+  width: min(88%, 480px);
+  box-sizing: border-box;
+}
+
+.sv-overlay-card h2 {
+  margin-top: 0;
+}
+
+.sv-overlay-card p {
+  color: #bbb;
+}
+
+.sv-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.sv-overlay-actions button {
+  background-color: #4caf50;
+  color: #fff;
+  padding: 10px 18px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sv-overlay-actions button:hover {
+  background-color: #43a047;
+}
+
+.sv-loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(17, 17, 17, 0.85);
+  color: #fff;
+  z-index: 1100;
+  font-size: 1.1rem;
+}
