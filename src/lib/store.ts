@@ -81,6 +81,7 @@ export interface StreetviewerState {
   log: (message: string) => void;
   clearImportFailures: () => void;
   clearNotice: () => void;
+  showNotice: (message: string) => void;
   setError: (message: string | null) => void;
   refreshPanoramas: () => void;
   persistNow: () => Promise<void>;
@@ -153,6 +154,8 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   clearImportFailures: () => set({ importFailures: [] }),
 
   clearNotice: () => set({ notice: null }),
+
+  showNotice: (message) => set({ notice: message }),
 
   refreshPanoramas: () => {
     if (!repository) return;
@@ -383,9 +386,9 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       }
       repo.replaceConnections(computeAutoConnections(repo.listPanoramas()));
       get().refreshPanoramas();
+      await get().persistNow();
       const firstNew = newIds[0]!;
       await get().selectPanorama(firstNew);
-      await get().persistNow();
       get().log(
         `Imported ${newIds.length}/${files.length} panoramas (${get().panoramas.length} total). Connections recalculated.`,
       );
@@ -405,9 +408,11 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
     try {
       const inserted = await seedDemoTour(repo);
       get().refreshPanoramas();
+      // Persist before selecting (select awaits a network geocode):
+      // the project must be durable before the UI shows it as loaded.
+      await get().persistNow();
       const first = get().panoramas[0];
       if (first) await get().selectPanorama(first.id);
-      await get().persistNow();
       get().log(
         inserted > 0
           ? `Demo tour loaded: ${inserted} panoramas.`

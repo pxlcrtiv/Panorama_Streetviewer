@@ -102,6 +102,7 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
     (s) => s.clearImportFailures,
   );
   const clearNotice = useStreetviewerStore((s) => s.clearNotice);
+  const showNotice = useStreetviewerStore((s) => s.showNotice);
   const log = useStreetviewerStore((s) => s.log);
 
   const viewerRef = useRef<PanoramaViewerHandle>(null);
@@ -116,6 +117,11 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
     filename: string;
   } | null>(null);
   const prevCurrentRef = useRef<Panorama | null>(null);
+  // Two-step confirm for set-heading (replaces legacy window.confirm()):
+  // first click arms for the current panorama, second click saves.
+  const [headingArmedForId, setHeadingArmedForId] = useState<number | null>(
+    null,
+  );
 
   const debugVisible = useMemo(
     () =>
@@ -176,11 +182,17 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
       log("Viewer view is unavailable; heading not saved.");
       return;
     }
+    if (headingArmedForId !== currentPanorama.id) {
+      setHeadingArmedForId(currentPanorama.id);
+      setViewAngles(view);
+      showNotice(
+        `Click "Set current heading" again to save ${view.lon.toFixed(1)}° as the heading for ${currentPanorama.filename}.`,
+      );
+      return;
+    }
+    setHeadingArmedForId(null);
     setViewAngles(view);
-    const confirmed = window.confirm(
-      `Set the current view (${view.lon.toFixed(1)}°) as the heading for ${currentPanorama.filename}?`,
-    );
-    if (confirmed) void setHeadingFromView();
+    void setHeadingFromView();
   };
 
   const busy = status === "loading" || importProgress !== null || operationBusy;
@@ -193,6 +205,9 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
 
   return (
     <div className="sv-shell">
+      <a className="sv-skip-link" href="#sv-viewer-pane">
+        Skip to panorama viewer
+      </a>
       <header className="sv-toolbar">
         <h1>360° Panorama Viewer</h1>
         <span className="sv-mode-badge">{isAdmin ? "Admin" : "Viewer"}</span>
@@ -351,7 +366,12 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
           />
         </section>
 
-        <section className="sv-viewer-pane" aria-label="Panorama viewer">
+        <section
+          className="sv-viewer-pane"
+          id="sv-viewer-pane"
+          tabIndex={-1}
+          aria-label="Panorama viewer"
+        >
           <PanoramaViewer
             ref={viewerRef}
             textureSource={textureBlob}

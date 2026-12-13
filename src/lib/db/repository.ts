@@ -45,6 +45,16 @@ export interface CreateRepositoryOptions {
   wasmLocateFile?: (file: string) => string;
 }
 
+async function fetchWasmBinary(): Promise<ArrayBuffer> {
+  const response = await fetch("/sql-wasm.wasm");
+  if (!response.ok) {
+    throw new RepositoryError(
+      `Failed to load the SQLite engine: HTTP ${response.status} for /sql-wasm.wasm.`,
+    );
+  }
+  return response.arrayBuffer();
+}
+
 function defaultLocateFile(file: string): string {
   // String concat (not node:path) so this module stays browser-bundleable;
   // the Node branch only runs under tests/server rendering.
@@ -130,9 +140,18 @@ export class PanoramaRepository {
   ): Promise<PanoramaRepository> {
     let db: Database;
     try {
-      const SQL = await initSqlJs({
-        locateFile: options.wasmLocateFile ?? defaultLocateFile,
-      });
+      // In the browser, fetch the wasm binary ourselves and hand it to
+      // sql.js as `wasmBinary`. Letting emscripten locate/fetch it fails
+      // in bundled apps ("both async and sync fetching of the wasm
+      // failed"): its environment sniffing sees bundler process shims,
+      // misdetects Node, and tries fs reads. Verified in a real browser
+      // by the Playwright suite (ticket 08).
+      const initConfig = options.wasmLocateFile
+        ? { locateFile: options.wasmLocateFile }
+        : typeof window !== "undefined"
+          ? { wasmBinary: await fetchWasmBinary() }
+          : { locateFile: defaultLocateFile };
+      const SQL = await initSqlJs(initConfig);
       if (options.bytes !== undefined) {
         if (options.bytes.byteLength === 0) {
           throw new RepositoryError("Invalid project file: file is empty.");
