@@ -4,7 +4,7 @@
  * Legacy tour logic lived inside viewer.js `loadPanorama`/`startTour` with
  * DOM side effects. Extracted here as pure transitions over an immutable
  * TourState; the store applies them and performs the side effects
- * (loading panoramas, orienting the camera, logging).
+ * (loading panoramas, logging); the shell orients the camera.
  */
 import { buildNavigationGraph, findShortestPath } from "@/lib/pathfinder";
 import type { PanoramaWithConnections } from "@/lib/types";
@@ -18,12 +18,12 @@ export interface TourState {
   destinationId: number | null;
 }
 
-export const INACTIVE_TOUR: TourState = {
+export const INACTIVE_TOUR: TourState = Object.freeze({
   active: false,
-  path: [],
+  path: Object.freeze([]) as unknown as number[],
   index: 0,
   destinationId: null,
-};
+});
 
 /**
  * Start a tour from `fromId` to `destinationId` along the shortest path.

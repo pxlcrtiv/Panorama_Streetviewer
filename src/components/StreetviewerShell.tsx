@@ -37,7 +37,9 @@ function downloadBlob(blob: Blob, filename: string): void {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  // Revoking synchronously after click() can cancel the download in
+  // some browsers; defer briefly.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function viewerConnections(
@@ -70,6 +72,13 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
   const streetNames = useStreetviewerStore((s) => s.streetNames);
   const debugMessages = useStreetviewerStore((s) => s.debugMessages);
   const importProgress = useStreetviewerStore((s) => s.importProgress);
+  const operationBusy = useStreetviewerStore((s) => s.operationBusy);
+  const pendingShiftId = useStreetviewerStore((s) => s.pendingShiftId);
+  const tourDestinationPending = useStreetviewerStore(
+    (s) => s.tourDestinationPending,
+  );
+  const importFailures = useStreetviewerStore((s) => s.importFailures);
+  const notice = useStreetviewerStore((s) => s.notice);
   const error = useStreetviewerStore((s) => s.error);
 
   const init = useStreetviewerStore((s) => s.init);
@@ -89,6 +98,10 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
   const exportProjectZip = useStreetviewerStore((s) => s.exportProjectZip);
   const exportDatabase = useStreetviewerStore((s) => s.exportDatabase);
   const setError = useStreetviewerStore((s) => s.setError);
+  const clearImportFailures = useStreetviewerStore(
+    (s) => s.clearImportFailures,
+  );
+  const clearNotice = useStreetviewerStore((s) => s.clearNotice);
   const log = useStreetviewerStore((s) => s.log);
 
   const viewerRef = useRef<PanoramaViewerHandle>(null);
@@ -96,7 +109,12 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
   const imagesInputRef = useRef<HTMLInputElement>(null);
   // Preserve the camera view only for the panorama we navigated to via
   // viewer arrows/markers/tours (derived, no effect-reset needed).
-  const [preserveForId, setPreserveForId] = useState<number | null>(null);
+  // Keyed by project filename too: ids restart at 1 in a fresh project,
+  // so an id-only match could wrongly preserve after loading another file.
+  const [preserveTarget, setPreserveTarget] = useState<{
+    id: number;
+    filename: string;
+  } | null>(null);
   const prevCurrentRef = useRef<Panorama | null>(null);
 
   const debugVisible = useMemo(
@@ -120,21 +138,26 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
   }, [currentPanorama]);
 
   // Orient the camera to the next tour step whenever the tour advances.
+  // Deps are only the tour fields: a panoramas refresh must not re-tween.
   const tourNextId = nextTourStepId(tour);
+  const tourIndex = tour.index;
+  const tourActive = tour.active;
   useEffect(() => {
-    if (!tour.active || tourNextId === null || !currentPanorama) return;
-    const next = panoramas.find((p) => p.id === tourNextId);
-    if (!next || !isValidLatLng(currentPanorama) || !isValidLatLng(next))
-      return;
-    viewerRef.current?.navigateToBearing(
-      initialBearingDegrees(currentPanorama, next),
+    if (!tourActive || tourNextId === null) return;
+    const state = useStreetviewerStore.getState();
+    const current = state.panoramas.find(
+      (p) => p.id === state.currentPanoramaId,
     );
-  }, [tour.active, tour.index, tourNextId, currentPanorama, panoramas]);
+    const next = state.panoramas.find((p) => p.id === tourNextId);
+    if (!current || !next || !isValidLatLng(current) || !isValidLatLng(next))
+      return;
+    viewerRef.current?.navigateToBearing(initialBearingDegrees(current, next));
+  }, [tourActive, tourIndex, tourNextId]);
 
   const handleViewerNavigate = (targetId: number) => {
     const from = prevCurrentRef.current ?? currentPanorama;
     const target = panoramas.find((p) => p.id === targetId);
-    setPreserveForId(targetId);
+    setPreserveTarget({ id: targetId, filename: projectFilename });
     void selectPanorama(targetId);
     if (from && target && isValidLatLng(from) && isValidLatLng(target)) {
       viewerRef.current?.navigateToBearing(initialBearingDegrees(from, target));
@@ -142,21 +165,25 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
   };
 
   const handleMapSelect = (id: number) => {
-    setPreserveForId(null);
+    setPreserveTarget(null);
     void selectPanorama(id);
   };
 
   const handleSetHeading = () => {
     if (!currentPanorama) return;
     const view = viewerRef.current?.getAngles();
-    if (view) setViewAngles(view);
+    if (!view || !Number.isFinite(view.lon)) {
+      log("Viewer view is unavailable; heading not saved.");
+      return;
+    }
+    setViewAngles(view);
     const confirmed = window.confirm(
-      `Set the current view (${view?.lon.toFixed(1) ?? "?"}°) as the heading for ${currentPanorama.filename}?`,
+      `Set the current view (${view.lon.toFixed(1)}°) as the heading for ${currentPanorama.filename}?`,
     );
     if (confirmed) void setHeadingFromView();
   };
 
-  const busy = status === "loading" || importProgress !== null;
+  const busy = status === "loading" || importProgress !== null || operationBusy;
   const connections = viewerConnections(currentPanorama, panoramas);
   const tourNextName =
     tourNextId !== null
@@ -169,13 +196,15 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
       <header className="sv-toolbar">
         <h1>360° Panorama Viewer</h1>
         <span className="sv-mode-badge">{isAdmin ? "Admin" : "Viewer"}</span>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => projectInputRef.current?.click()}
-        >
-          Load Project File
-        </button>
+        {(isAdmin || panoramas.length === 0) && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => projectInputRef.current?.click()}
+          >
+            Load Project File
+          </button>
+        )}
         {isAdmin && (
           <button
             type="button"
@@ -194,35 +223,39 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
             Load Demo Tour
           </button>
         )}
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy || panoramas.length === 0}
-          onClick={() => {
-            void exportDatabase().then((blob) => {
-              if (blob) downloadBlob(blob, projectFilename);
-            });
-          }}
-        >
-          Export Database
-        </button>
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy || panoramas.length === 0}
-          onClick={() => {
-            void exportProjectZip().then((blob) => {
-              if (blob) {
-                const name =
-                  projectFilename.replace(/\.sqlite3?$/i, "") ||
-                  "panorama-project";
-                downloadBlob(blob, `${name}.zip`);
-              }
-            });
-          }}
-        >
-          Export Project ZIP
-        </button>
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || panoramas.length === 0}
+              onClick={() => {
+                void exportDatabase().then((blob) => {
+                  if (blob) downloadBlob(blob, projectFilename);
+                });
+              }}
+            >
+              Export Project File
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || panoramas.length === 0}
+              onClick={() => {
+                void exportProjectZip().then((blob) => {
+                  if (blob) {
+                    const name =
+                      projectFilename.replace(/\.(sqlite3?|db)$/i, "") ||
+                      "panorama-project";
+                    downloadBlob(blob, `${name}.zip`);
+                  }
+                });
+              }}
+            >
+              Export Project ZIP
+            </button>
+          </>
+        )}
         {isAdmin ? (
           <Link href="/">Viewer mode</Link>
         ) : (
@@ -233,9 +266,43 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
       {error && (
         <div className="sv-error-banner" role="alert">
           <span>{error}</span>
+          {status === "error" && (
+            <button type="button" onClick={() => void init()}>
+              Retry
+            </button>
+          )}
           <button type="button" onClick={() => setError(null)}>
             Dismiss
           </button>
+        </div>
+      )}
+
+      {notice && (
+        <div className="sv-progress" role="status">
+          <span>{notice}</span>{" "}
+          <button type="button" onClick={clearNotice}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {importFailures.length > 0 && (
+        <div className="sv-error-banner" role="alert">
+          <span>
+            {importFailures.length} file(s) could not be imported:{" "}
+            {importFailures.join("; ")}
+          </span>
+          <button type="button" onClick={clearImportFailures}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {(pendingShiftId !== null || tourDestinationPending) && (
+        <div className="sv-progress" role="status">
+          {tourDestinationPending
+            ? "Tour: shift-click the destination panorama on the map."
+            : `Panorama ${pendingShiftId} selected — shift-click a second panorama to connect them.`}
         </div>
       )}
 
@@ -253,7 +320,13 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
             currentPanoramaId={currentPanoramaId}
             tourActive={tour.active}
             onSelectPanorama={handleMapSelect}
-            onShiftClickPanorama={(id) => void handleShiftClick(id)}
+            onShiftClickPanorama={(id) => {
+              if (!isAdmin && !tourDestinationPending) {
+                log("Switch to Admin mode to create connections.");
+                return;
+              }
+              void handleShiftClick(id);
+            }}
             onAddPanoramaAt={
               isAdmin
                 ? (point) =>
@@ -288,7 +361,9 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
             connections={connections}
             tourNextStepId={tourNextId}
             preserveView={
-              preserveForId !== null && preserveForId === currentPanoramaId
+              preserveTarget !== null &&
+              preserveTarget.id === currentPanoramaId &&
+              preserveTarget.filename === projectFilename
             }
             onNavigate={handleViewerNavigate}
             onViewChange={setViewAngles}
@@ -327,8 +402,12 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
       )}
 
       {status === "empty" && (
-        <div className="sv-overlay-card">
-          <h2>360° Panorama Viewer</h2>
+        <div
+          className="sv-overlay-card"
+          role="dialog"
+          aria-labelledby="sv-empty-title"
+        >
+          <h2 id="sv-empty-title">360° Panorama Viewer</h2>
           <p>
             {isAdmin
               ? "Import 360° images (EXIF GPS is read automatically), load an existing project file, or start with the demo tour."
@@ -337,16 +416,22 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
           <div className="sv-overlay-actions">
             <button
               type="button"
+              disabled={busy}
               onClick={() => projectInputRef.current?.click()}
             >
-              Load Tour Data File
+              Load Project File
             </button>
-            <button type="button" onClick={() => void loadDemoTour()}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void loadDemoTour()}
+            >
               Load Demo Tour
             </button>
             {isAdmin && (
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => imagesInputRef.current?.click()}
               >
                 Import Images
@@ -361,7 +446,7 @@ export function StreetviewerShell({ mode }: { mode: ShellMode }) {
         type="file"
         accept=".sqlite,.db,.sqlite3"
         hidden
-        aria-label="Load project database file"
+        aria-label="Load project file"
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) void loadProjectFile(file, file.name);

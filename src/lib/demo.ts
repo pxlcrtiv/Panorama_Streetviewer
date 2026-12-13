@@ -161,10 +161,19 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 export async function seedDemoTour(repo: PanoramaRepository): Promise<number> {
   if (repo.listPanoramas().length > 0) return 0;
 
-  const insertedIds: number[] = [];
+  // Generate every image first: a canvas failure then leaves the project
+  // untouched instead of a partial demo the retry guard cannot repair.
+  const prepared: Array<{ spec: DemoPanoramaSpec; imageData: Uint8Array }> = [];
   for (const spec of DEMO_PANORAMAS) {
     const blob = await canvasToBlob(drawDemoPanorama(spec));
-    const imageData = new Uint8Array(await blob.arrayBuffer());
+    prepared.push({
+      spec,
+      imageData: new Uint8Array(await blob.arrayBuffer()),
+    });
+  }
+
+  const insertedIds: number[] = [];
+  for (const { spec, imageData } of prepared) {
     const id = repo.insertPanorama({
       filename: spec.filename,
       imageData,

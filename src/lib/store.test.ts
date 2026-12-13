@@ -204,6 +204,58 @@ describe("image import + heading + export", () => {
     expect(store().panoramas.find((p) => p.id === ids.a)?.heading).toBe(10);
   });
 
+  it("reports per-file import failures without aborting the batch", async () => {
+    const { file } = await buildProjectBlob((repo) => {
+      const a = repo.insertPanorama({
+        filename: "seed.jpg",
+        imageData: null,
+        lat: 0,
+        lng: 0,
+        heading: 0,
+      });
+      return { a, b: a, c: a };
+    });
+    await store().loadProjectFile(file, "failures.sqlite");
+    const before = store().panoramas.length;
+
+    const broken = new File(["x"], "broken.jpg", { type: "image/jpeg" });
+    Object.defineProperty(broken, "arrayBuffer", {
+      value: () => Promise.reject(new Error("read exploded")),
+    });
+    const good = new File(["fine"], "good.jpg", { type: "image/jpeg" });
+    await store().importImages([broken, good]);
+
+    expect(store().panoramas).toHaveLength(before + 1);
+    expect(store().importFailures).toEqual([
+      expect.stringContaining("broken.jpg"),
+    ]);
+    store().clearImportFailures();
+    expect(store().importFailures).toEqual([]);
+  });
+
+  it("adds a panorama at a map point without image data", async () => {
+    const { file } = await buildProjectBlob((repo) => {
+      const a = repo.insertPanorama({
+        filename: "seed.jpg",
+        imageData: null,
+        lat: 0,
+        lng: 0,
+        heading: 0,
+      });
+      return { a, b: a, c: a };
+    });
+    await store().loadProjectFile(file, "manual.sqlite");
+    const before = store().panoramas.length;
+    const id = await store().addPanoramaAt(
+      { lat: 12.5, lng: -45.25 },
+      "manual-spot.jpg",
+    );
+    expect(id).not.toBeNull();
+    expect(store().panoramas).toHaveLength(before + 1);
+    await store().selectPanorama(id!);
+    expect(store().textureBlob).toBeNull();
+  });
+
   it("exports database and ZIP blobs", async () => {
     const db = await store().exportDatabase();
     expect(db).not.toBeNull();

@@ -46,3 +46,6 @@ is a Street name).
   least 90° from every existing connection.
 - Tours follow Connections only; if no path exists, no tour starts.
 - A Panorama with no Connections is still viewable (from the map).
+- Imports without EXIF GPS land at the default centre (39.76, -84.19) with
+  ±22 m jitter, so they still auto-connect (legacy jitter was ±550 m,
+  which silently produced connection-less panoramas).

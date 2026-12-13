@@ -26,6 +26,7 @@ import {
   startTour,
   type TourState,
 } from "@/lib/tour";
+import { normalizeDegrees } from "@/lib/geo";
 import type { LatLng, Panorama } from "@/lib/types";
 import type { ViewAngles } from "@/lib/viewerMath";
 
@@ -36,6 +37,13 @@ export const streetGeocoder: ReverseGeocoder = createReverseGeocoder({
 
 let repository: PanoramaRepository | null = null;
 let initPromise: Promise<void> | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+const streetInFlight = new Set<number>();
+
+const PENDING_CLEARED = {
+  pendingShiftId: null,
+  tourDestinationPending: false,
+} as const;
 
 const DEFAULT_IMPORT_CENTER: LatLng = { lat: 39.76, lng: -84.19 };
 
@@ -61,10 +69,18 @@ export interface StreetviewerState {
   streetNames: Record<number, string>;
   debugMessages: string[];
   importProgress: ImportProgress | null;
+  /** Per-file failures from the most recent import (production-visible). */
+  importFailures: string[];
+  /** Transient user-visible notice (e.g. tour completion). */
+  notice: string | null;
+  /** True while a load/import/demo operation runs (mutual exclusion). */
+  operationBusy: boolean;
   error: string | null;
 
   init: () => Promise<void>;
   log: (message: string) => void;
+  clearImportFailures: () => void;
+  clearNotice: () => void;
   setError: (message: string | null) => void;
   refreshPanoramas: () => void;
   persistNow: () => Promise<void>;
@@ -87,9 +103,21 @@ export interface StreetviewerState {
 
 function requireRepository(): PanoramaRepository {
   if (!repository) {
-    throw new RepositoryError("Project database is not ready yet.");
+    throw new RepositoryError("Project is not ready yet.");
   }
   return repository;
+}
+
+function tryRepository(
+  log: (message: string) => void,
+  action: string,
+): PanoramaRepository | null {
+  try {
+    return requireRepository();
+  } catch (err) {
+    log(`${action}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
 }
 
 function blobFromBytes(bytes: Uint8Array): Blob {
@@ -111,6 +139,9 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   streetNames: {},
   debugMessages: [],
   importProgress: null,
+  importFailures: [],
+  notice: null,
+  operationBusy: false,
   error: null,
 
   log: (message) => {
@@ -118,6 +149,10 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   },
 
   setError: (message) => set({ error: message }),
+
+  clearImportFailures: () => set({ importFailures: [] }),
+
+  clearNotice: () => set({ notice: null }),
 
   refreshPanoramas: () => {
     if (!repository) return;
@@ -137,16 +172,20 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
 
   persistNow: async () => {
     if (!repository) return;
-    try {
-      await savePersistedProject({
-        filename: get().projectFilename,
-        bytes: repository.exportBytes(),
-      });
-    } catch (err) {
-      get().log(
-        `Autosave failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    const snapshot = repository.exportBytes();
+    const filename = get().projectFilename;
+    // Serialize autosave writes: concurrent exportBytes/save pairs could
+    // otherwise complete out of order and resurrect an older snapshot.
+    persistChain = persistChain.then(async () => {
+      try {
+        await savePersistedProject({ filename, bytes: snapshot });
+      } catch (err) {
+        get().log(
+          `Autosave failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
+    await persistChain;
   },
 
   init: () => {
@@ -185,6 +224,7 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
           );
         }
       } catch (err) {
+        initPromise = null; // allow retry via init()
         set({
           status: "error",
           error: err instanceof Error ? err.message : "Failed to initialise.",
@@ -195,13 +235,8 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   },
 
   selectPanorama: async (id) => {
-    let repo: PanoramaRepository;
-    try {
-      repo = requireRepository();
-    } catch (err) {
-      get().log(err instanceof Error ? err.message : String(err));
-      return;
-    }
+    const repo = tryRepository(get().log, "Could not select panorama");
+    if (!repo) return;
     const pano = get().panoramas.find((p) => p.id === id);
     if (!pano) {
       get().log(`Panorama ${id} not found.`);
@@ -209,12 +244,18 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
     }
 
     let { tour } = get();
+    let notice = tour.active ? get().notice : null;
     if (tour.active) {
       const arrival = advanceTourOnArrival(tour, id);
       tour = arrival.tour;
-      if (arrival.wentOffPath)
+      if (arrival.wentOffPath) {
         get().log("User navigated off tour path. Tour stopped.");
-      if (arrival.completed) get().log("Tour completed — destination reached.");
+        notice = "Tour stopped — you navigated off the tour path.";
+      }
+      if (arrival.completed) {
+        get().log("Tour completed — destination reached.");
+        notice = "Tour completed — destination reached.";
+      }
     }
 
     const imageData = repo.getImageData(id);
@@ -222,13 +263,21 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       currentPanoramaId: id,
       textureBlob: imageData ? blobFromBytes(imageData) : null,
       tour,
-      pendingShiftId: null,
-      tourDestinationPending: false,
+      notice,
+      ...PENDING_CLEARED,
+      // Match the viewer's initial view (heading + 180°) so a heading
+      // save before any drag uses the angles actually on screen.
+      viewAngles: { lon: normalizeDegrees(pano.heading + 180), lat: 0 },
     });
     await get().fetchStreetName(id);
   },
 
   loadProjectFile: async (file, filename) => {
+    if (get().operationBusy) {
+      get().log("Another operation is in progress; project load ignored.");
+      return;
+    }
+    set({ operationBusy: true });
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const next = await PanoramaRepository.create({ bytes });
@@ -237,8 +286,7 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       set({
         projectFilename: filename,
         tour: INACTIVE_TOUR,
-        pendingShiftId: null,
-        tourDestinationPending: false,
+        ...PENDING_CLEARED,
         streetNames: {},
         currentPanoramaId: null,
         textureBlob: null,
@@ -260,26 +308,30 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       const message = err instanceof Error ? err.message : String(err);
       set({ error: message });
       get().log(`Could not load project file ${filename}: ${message}`);
+    } finally {
+      set({ operationBusy: false });
     }
   },
 
   importImages: async (files) => {
-    let repo: PanoramaRepository;
-    try {
-      repo = requireRepository();
-    } catch (err) {
-      get().log(err instanceof Error ? err.message : String(err));
+    const repo = tryRepository(get().log, "Could not import images");
+    if (!repo) return;
+    if (files.length === 0) return;
+    if (get().operationBusy) {
+      get().log("Another operation is in progress; import ignored.");
       return;
     }
-    if (files.length === 0) return;
+    set({ operationBusy: true });
 
     const newIds: number[] = [];
+    const failures: string[] = [];
     set({
       importProgress: {
         done: 0,
         total: files.length,
         currentFile: files[0]?.name ?? "",
       },
+      importFailures: [],
     });
 
     for (let i = 0; i < files.length; i += 1) {
@@ -317,36 +369,39 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
           );
         }
       } catch (err) {
-        get().log(
-          `Skipping ${file.name}: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        failures.push(`${file.name}: ${message}`);
+        get().log(`Skipping ${file.name}: ${message}`);
       }
     }
 
-    set({ importProgress: null });
-    if (newIds.length === 0) {
-      get().log("No valid panoramas were imported.");
-      return;
+    set({ importProgress: null, importFailures: failures });
+    try {
+      if (newIds.length === 0) {
+        get().log("No valid panoramas were imported.");
+        return;
+      }
+      repo.replaceConnections(computeAutoConnections(repo.listPanoramas()));
+      get().refreshPanoramas();
+      const firstNew = newIds[0]!;
+      await get().selectPanorama(firstNew);
+      await get().persistNow();
+      get().log(
+        `Imported ${newIds.length}/${files.length} panoramas (${get().panoramas.length} total). Connections recalculated.`,
+      );
+    } finally {
+      set({ operationBusy: false });
     }
-
-    repo.replaceConnections(computeAutoConnections(repo.listPanoramas()));
-    get().refreshPanoramas();
-    const firstNew = newIds[0]!;
-    await get().selectPanorama(firstNew);
-    await get().persistNow();
-    get().log(
-      `Imported ${newIds.length}/${files.length} panoramas (${get().panoramas.length} total). Connections recalculated.`,
-    );
   },
 
   loadDemoTour: async () => {
-    let repo: PanoramaRepository;
-    try {
-      repo = requireRepository();
-    } catch (err) {
-      get().log(err instanceof Error ? err.message : String(err));
+    const repo = tryRepository(get().log, "Could not load demo tour");
+    if (!repo) return;
+    if (get().operationBusy) {
+      get().log("Another operation is in progress; demo load ignored.");
       return;
     }
+    set({ operationBusy: true });
     try {
       const inserted = await seedDemoTour(repo);
       get().refreshPanoramas();
@@ -362,6 +417,8 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       const message = err instanceof Error ? err.message : String(err);
       set({ error: message });
       get().log(`Demo tour failed: ${message}`);
+    } finally {
+      set({ operationBusy: false });
     }
   },
 
@@ -409,10 +466,12 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       return;
     }
     if (state.pendingShiftId === id) {
-      set({ pendingShiftId: null, tourDestinationPending: false });
+      set({ ...PENDING_CLEARED });
       get().log("Selection cleared.");
       return;
     }
+    // Deliberate: connections apply immediately (no legacy confirm());
+    // shift-clicking the same marker again cancels before this point.
     try {
       const repo = requireRepository();
       repo.addBidirectionalConnection(state.pendingShiftId, id);
@@ -424,7 +483,7 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       set({ error: message });
       get().log(message);
     }
-    set({ pendingShiftId: null, tourDestinationPending: false });
+    set({ ...PENDING_CLEARED });
   },
 
   armManualConnection: () => {
@@ -459,7 +518,7 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
       get().log("No valid path found to the destination panorama.");
       return false;
     }
-    set({ tour, error: null });
+    set({ tour, error: null, notice: null });
     get().log(`Tour started: ${tour.path.join(" → ")}`);
     if (state.currentPanoramaId !== from) {
       await get().selectPanorama(from);
@@ -496,17 +555,20 @@ export const useStreetviewerStore = create<StreetviewerState>()((set, get) => ({
   },
 
   fetchStreetName: async (id) => {
-    if (get().streetNames[id] !== undefined) return;
+    if (get().streetNames[id] !== undefined || streetInFlight.has(id)) return;
     const pano = get().panoramas.find((p) => p.id === id);
     if (!pano) return;
-    let name = "Unknown Location";
+    streetInFlight.add(id);
     try {
       const result = await streetGeocoder.reverseGeocode(pano);
-      name = formatStreetName(result);
+      const name = formatStreetName(result);
+      set((s) => ({ streetNames: { ...s.streetNames, [id]: name } }));
     } catch {
-      name = "Unknown Location";
+      // Transient failure: do not cache, so the next selection retries.
+      get().log(`Street lookup failed for panorama ${id}; will retry later.`);
+    } finally {
+      streetInFlight.delete(id);
     }
-    set((s) => ({ streetNames: { ...s.streetNames, [id]: name } }));
   },
 
   exportProjectZip: async () => {
