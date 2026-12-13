@@ -1,18 +1,12 @@
+import type { Metadata } from "next";
+import { ShellClient } from "@/components/ShellClient";
+
+export const metadata: Metadata = {
+  title: "360° Panorama Viewer with Smart Navigation",
+  description:
+    "Explore panoramic imagery with map navigation and guided tours.",
+};
+
 export default function HomePage() {
-  return (
-    <main style={{ padding: "2rem" }}>
-      <h1>360° Panorama Viewer</h1>
-      <p>
-        The Next.js rewrite is in progress. The panorama viewer and map land in
-        the tickets on the{" "}
-        <a href="https://github.com/pxlcrtiv/Panorama_Streetviewer/issues/2">
-          rewrite epic
-        </a>
-        .
-      </p>
-      <p>
-        Service status: <a href="/api/health">/api/health</a>
-      </p>
-    </main>
-  );
+  return <ShellClient mode="viewer" />;
 }
