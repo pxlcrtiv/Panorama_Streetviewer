@@ -1,6 +1,6 @@
 export default function HomePage() {
   return (
-    <main style={{ padding: "2rem", fontFamily: "system-ui, sans-serif" }}>
+    <main style={{ padding: "2rem" }}>
       <h1>360° Panorama Viewer</h1>
       <p>
         The Next.js rewrite is in progress. The panorama viewer and map land in

@@ -1,5 +1,25 @@
 # Streetviewer
 
+## Next.js rewrite (in progress)
+
+This repository is being rewritten as a production **Next.js (App Router) +
+TypeScript** application — see the [rewrite epic #2](https://github.com/pxlcrtiv/Panorama_Streetviewer/issues/2).
+The legacy static files (`index.html`, `admin.html`, `viewer.js`, …) remain
+in the repo until the rewrite reaches parity (final ticket), but all new
+work happens in `src/`.
+
+Run the new app locally (Node ≥ 20.9):
+
+```bash
+npm install
+npm run dev        # http://localhost:3000  (GET /api/health for status)
+npm run build      # production build
+npm run start      # serve the production build
+npm run lint       # eslint
+npm run typecheck  # tsc --noEmit (strict)
+npm run test       # vitest unit tests
+```
+
 ## 360° Panorama Viewer with Smart Navigation
 
 A powerful, interactive web application that enables users to explore panoramic imagery with advanced navigation capabilities, similar to Google Street View but with custom functionality and enhanced control.
