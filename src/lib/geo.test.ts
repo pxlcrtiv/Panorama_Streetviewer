@@ -104,6 +104,8 @@ describe("smallestAngleDifferenceDegrees", () => {
     expect(smallestAngleDifferenceDegrees(0, 180)).toBe(180);
     expect(smallestAngleDifferenceDegrees(45, 45)).toBe(0);
     expect(smallestAngleDifferenceDegrees(90, 270)).toBe(180);
+    expect(smallestAngleDifferenceDegrees(-10, 350)).toBe(0);
+    expect(smallestAngleDifferenceDegrees(370, 10)).toBe(0);
   });
 
   it("returns NaN for non-finite input", () => {
@@ -116,7 +118,11 @@ describe("cardinalDirection", () => {
     expect(cardinalDirection(0)).toBe("N");
     expect(cardinalDirection(22.4)).toBe("N");
     expect(cardinalDirection(22.6)).toBe("NE");
+    expect(cardinalDirection(22.5)).toBe("NE"); // boundary belongs to next sector
     expect(cardinalDirection(90)).toBe("E");
+    expect(cardinalDirection(135)).toBe("SE");
+    expect(cardinalDirection(225)).toBe("SW");
+    expect(cardinalDirection(337.5)).toBe("N");
     expect(cardinalDirection(180)).toBe("S");
     expect(cardinalDirection(270)).toBe("W");
     expect(cardinalDirection(337.4)).toBe("NW");
@@ -139,15 +145,15 @@ describe("cardinalDirection", () => {
 
 describe("isValidLatLng", () => {
   it("accepts in-range finite coordinates", () => {
-    expect(isValidLatLng(0, 0)).toBe(true);
-    expect(isValidLatLng(90, 180)).toBe(true);
-    expect(isValidLatLng(-90, -180)).toBe(true);
+    expect(isValidLatLng({ lat: 0, lng: 0 })).toBe(true);
+    expect(isValidLatLng({ lat: 90, lng: 180 })).toBe(true);
+    expect(isValidLatLng({ lat: -90, lng: -180 })).toBe(true);
   });
 
   it("rejects out-of-range and non-finite coordinates", () => {
-    expect(isValidLatLng(90.0001, 0)).toBe(false);
-    expect(isValidLatLng(0, 180.0001)).toBe(false);
-    expect(isValidLatLng(NaN, 0)).toBe(false);
-    expect(isValidLatLng(0, Infinity)).toBe(false);
+    expect(isValidLatLng({ lat: 90.0001, lng: 0 })).toBe(false);
+    expect(isValidLatLng({ lat: 0, lng: 180.0001 })).toBe(false);
+    expect(isValidLatLng({ lat: NaN, lng: 0 })).toBe(false);
+    expect(isValidLatLng({ lat: 0, lng: Infinity })).toBe(false);
   });
 });

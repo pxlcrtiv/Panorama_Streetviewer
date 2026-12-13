@@ -1,23 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildNavigationGraph, findShortestPath } from "@/lib/pathfinder";
-import type { Panorama } from "@/lib/types";
-
-function pano(
-  id: number,
-  lat: number,
-  lng: number,
-  connections: number[] = [],
-): Panorama {
-  return {
-    id,
-    filename: `p${id}.jpg`,
-    lat,
-    lng,
-    heading: 0,
-    locationId: null,
-    connections,
-  };
-}
+import { makePanorama as pano } from "@/lib/testFixtures";
 
 describe("buildNavigationGraph", () => {
   it("creates a node per panorama and weighted edges from connections", () => {
@@ -78,5 +61,6 @@ describe("findShortestPath", () => {
     expect(findShortestPath(graph, 1, 2)).toEqual([]);
     expect(findShortestPath(graph, 1, 99)).toEqual([]);
     expect(findShortestPath(graph, 99, 1)).toEqual([]);
+    expect(findShortestPath(graph, 99, 99)).toEqual([]);
   });
 });

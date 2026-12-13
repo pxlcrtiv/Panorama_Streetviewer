@@ -1,18 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeAutoConnections } from "@/lib/connections";
-import type { Panorama } from "@/lib/types";
-
-function pano(id: number, lat: number, lng: number): Panorama {
-  return {
-    id,
-    filename: `p${id}.jpg`,
-    lat,
-    lng,
-    heading: 0,
-    locationId: null,
-    connections: [],
-  };
-}
+import { makePanorama as pano } from "@/lib/testFixtures";
 
 describe("computeAutoConnections", () => {
   it("always connects the closest neighbour within 50 m", () => {
@@ -68,6 +56,15 @@ describe("computeAutoConnections", () => {
     expect(
       computeAutoConnections(panoramas, { angleThresholdDeg: 90 }).get(1),
     ).toEqual([2, 3]);
+  });
+
+  it("applies the 50 m cutoff (49.9 m connects, 50.1 m does not)", () => {
+    // Metres per degree of longitude at the equator: 6371000 * pi / 180.
+    const metresPerDegree = 111194.92664455874;
+    const inside = [pano(1, 0, 0), pano(2, 0, 49.9 / metresPerDegree)];
+    expect(computeAutoConnections(inside).get(1)).toEqual([2]);
+    const outside = [pano(1, 0, 0), pano(2, 0, 50.1 / metresPerDegree)];
+    expect(computeAutoConnections(outside).get(1)).toEqual([]);
   });
 
   it("returns an entry for every panorama, empty for a lone panorama", () => {

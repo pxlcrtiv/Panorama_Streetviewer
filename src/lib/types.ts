@@ -24,5 +24,6 @@ export interface LatLng {
 /** The slice of a Panorama the geo/pathfinder modules need. */
 export type PanoramaPoint = LatLng & Pick<Panorama, "id">;
 
-/** A Panorama with its Connection target ids (graph algorithms). */
-export type PanoramaNode = PanoramaPoint & Pick<Panorama, "connections">;
+/** A Panorama with its Connection target ids (for graph algorithms). */
+export type PanoramaWithConnections = PanoramaPoint &
+  Pick<Panorama, "connections">;

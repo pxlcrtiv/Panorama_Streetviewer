@@ -7,7 +7,9 @@
  *  2. Additionally connect to neighbours whose bearing differs by at least
  *     `angleThresholdDeg` from every connection already chosen.
  * Panoramas with invalid coordinates get no connections, and are never
- * chosen as neighbours.
+ * chosen as neighbours. Self is skipped by id: ids are database primary
+ * keys, hence unique. Finite out-of-range coordinates are rejected too
+ * (legacy checked `isFinite` only).
  */
 import {
   haversineDistanceMeters,
@@ -39,10 +41,10 @@ export function computeAutoConnections(
     options.angleThresholdDeg ?? ANGLE_DIFFERENCE_THRESHOLD_DEG;
 
   const result = new Map<number, number[]>();
-  const valid = panoramas.filter((p) => isValidLatLng(p.lat, p.lng));
+  const valid = panoramas.filter((p) => isValidLatLng(p));
 
   for (const pano of panoramas) {
-    if (!isValidLatLng(pano.lat, pano.lng)) {
+    if (!isValidLatLng(pano)) {
       result.set(pano.id, []);
       continue;
     }

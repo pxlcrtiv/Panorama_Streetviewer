@@ -5,6 +5,9 @@
  * [-180, 180); callers compensated inconsistently, so we standardise here.)
  * Functions return NaN / null on non-finite input instead of throwing, so
  * callers can filter with `isValidLatLng` / `Number.isFinite`.
+ * The math functions accept any finite coordinates (the formulas stay
+ * meaningful); `isValidLatLng` is the range policy (lat/lng bounds) that
+ * connections/graph building apply.
  */
 import type { LatLng } from "@/lib/types";
 
@@ -43,14 +46,14 @@ const CARDINAL_16: readonly Cardinal16[] = [
   "NNW",
 ];
 
-export function isValidLatLng(lat: number, lng: number): boolean {
+export function isValidLatLng(point: LatLng): boolean {
   return (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180
+    Number.isFinite(point.lat) &&
+    Number.isFinite(point.lng) &&
+    point.lat >= -90 &&
+    point.lat <= 90 &&
+    point.lng >= -180 &&
+    point.lng <= 180
   );
 }
 
@@ -120,6 +123,12 @@ export function smallestAngleDifferenceDegrees(a: number, b: number): number {
  * Cardinal direction for a bearing. 8-point by default, 16-point on request.
  * Returns null for non-finite bearings (legacy returned the string "N/A",
  * which silently polluted direction-grouped arrow maps).
+ *
+ * Deviations from legacy `getCardinalDirection` (viewer.js), all deliberate:
+ * sectors are centred on their direction (±half-sector width) — legacy
+ * collapsed 16-point labels to 8-point via string surgery, yielding "EE"/"WW"
+ * for ENE/ESE/WSW/WNW; the legacy `precision=4` full-name mode ("East") is
+ * dropped (no caller used it).
  */
 export function cardinalDirection(bearing: number): Cardinal8 | null;
 export function cardinalDirection(bearing: number, points: 8): Cardinal8 | null;

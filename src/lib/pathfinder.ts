@@ -4,18 +4,21 @@
  * pathfinder.js imported the mutable `panoramas` array from viewer.js).
  */
 import { haversineDistanceMeters, isValidLatLng } from "@/lib/geo";
-import type { PanoramaNode } from "@/lib/types";
+import type { PanoramaWithConnections } from "@/lib/types";
 
 /** Adjacency list: node id -> (neighbour id -> distance in metres). */
 export type NavigationGraph = Map<number, Map<number, number>>;
 
 /**
  * Builds the weighted graph from each Panorama's Connection ids.
- * Edges to missing panoramas, self-loops, and edges touching invalid
- * coordinates are skipped (legacy silently produced Infinity/NaN weights).
+ * Connections to missing panoramas, self-connections, and connections
+ * touching invalid coordinates are skipped. Panorama ids are database
+ * primary keys, hence unique; with duplicate ids the last one wins.
+ * (Legacy validated with `isFinite` only; finite out-of-range coordinates
+ * are now also rejected via `isValidLatLng`.)
  */
 export function buildNavigationGraph(
-  panoramas: readonly PanoramaNode[],
+  panoramas: readonly PanoramaWithConnections[],
 ): NavigationGraph {
   const byId = new Map(panoramas.map((p) => [p.id, p]));
   const graph: NavigationGraph = new Map();
@@ -25,13 +28,13 @@ export function buildNavigationGraph(
   }
 
   for (const pano of panoramas) {
-    if (!isValidLatLng(pano.lat, pano.lng)) continue;
+    if (!isValidLatLng(pano)) continue;
     const edges = graph.get(pano.id);
     if (!edges) continue;
     for (const connId of pano.connections) {
       if (connId === pano.id) continue;
       const target = byId.get(connId);
-      if (!target || !isValidLatLng(target.lat, target.lng)) continue;
+      if (!target || !isValidLatLng(target)) continue;
       const distance = haversineDistanceMeters(pano, target);
       if (Number.isFinite(distance)) {
         edges.set(connId, distance);
@@ -44,8 +47,10 @@ export function buildNavigationGraph(
 
 /**
  * Dijkstra shortest path from `startId` to `endId` (inclusive, in order).
- * Returns [] when either node is absent from the graph or no path exists,
- * and [startId] when start equals end. Ties keep the first route found.
+ * Returns [] when either panorama is absent from the graph or no path exists,
+ * and [startId] when start equals end. Ties keep the first route found in
+ * graph insertion order (neighbours in adjacency order), so results are
+ * deterministic for a given input order.
  *
  * O(V^2) min-scan is fine for tour-sized graphs (hundreds of nodes); swap
  * for a binary heap if project sizes grow past a few thousand panoramas.
