@@ -26,13 +26,13 @@ export function InfoPanel({
     Number.isFinite(value) ? `${value.toFixed(1)}°` : "—";
 
   return (
-    <div className="info-panel" aria-live="polite">
-      <div>Image: {panorama.filename}</div>
+    <div className="info-panel">
+      <div>Panorama: {panorama.filename}</div>
       <div>
         Position: {formatCoord(panorama.lat)}, {formatCoord(panorama.lng)}
       </div>
       <div>Heading: {formatHeading(panorama.heading)}</div>
-      <div>Street: {streetName ?? "Fetching location…"}</div>
+      <div aria-live="polite">Street: {streetName ?? "Fetching location…"}</div>
       <div>
         Connections:{" "}
         {panorama.connections.length > 0

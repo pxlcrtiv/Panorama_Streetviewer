@@ -44,7 +44,12 @@ export type ViewerConnection = DirectionalConnection;
 export interface PanoramaViewerProps {
   /** Panorama image: a Blob (from the Project DB) or a URL. */
   textureSource: Blob | string | null;
-  /** Panorama heading in degrees; initial view faces heading + 180° (legacy). */
+  /**
+   * Panorama heading in degrees. On a non-preserved load the view resets
+   * to heading + 180° (deliberate deviation: legacy reset lon=180 only for
+   * the first mesh, leaving later panoramas at whatever angle the camera
+   * had reached). Tours/arrow navigation pass preserveView instead.
+   */
   heading?: number;
   currentPanoramaId?: number | null;
   /** All panoramas, for double-click spatial navigation. */
@@ -69,6 +74,14 @@ const TEXTURE_CACHE_LIMIT = 6;
 const TRANSITION_MS = 350;
 const CLICK_MAX_MOVE_PX = 6;
 const CLICK_MAX_MS = 400;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 interface TweenState {
   fromLon: number;
@@ -99,7 +112,7 @@ export const PanoramaViewer = forwardRef<
     onViewChange,
     onLog,
     "aria-label":
-      ariaLabel = "360 panorama viewer. Drag to look around, scroll to zoom, arrow keys to pan.",
+      ariaLabel = "360 panorama viewer. Drag to look around, scroll to zoom, arrow keys to pan, plus and minus keys zoom.",
   } = props;
 
   const mountRef = useRef<HTMLDivElement>(null);
@@ -115,7 +128,8 @@ export const PanoramaViewer = forwardRef<
   });
   const fovRef = useRef(75);
   const textureCacheRef = useRef(new Map<string, THREE.Texture>());
-  const objectUrlRef = useRef<string | null>(null);
+  const blobKeyRef = useRef(new WeakMap<Blob, string>());
+  const blobSeqRef = useRef(0);
   const tweenRef = useRef<TweenState | null>(null);
   const transitionRef = useRef<TransitionState | null>(null);
   const dragRef = useRef<{
@@ -159,13 +173,22 @@ export const PanoramaViewer = forwardRef<
     latestRef.current.onViewChange?.(next);
   }, []);
 
+  const applyFov = useCallback((next: number) => {
+    fovRef.current = clampFov(next);
+    const camera = cameraRef.current;
+    if (camera) {
+      camera.fov = fovRef.current;
+      camera.updateProjectionMatrix();
+    }
+  }, []);
+
   useImperativeHandle(ref, () => ({
     navigateToBearing(bearing: number) {
       tweenRef.current = {
         fromLon: anglesRef.current.lon,
         toLon: normalizeDegrees(bearing),
         startedAt: performance.now(),
-        durationMs: 600,
+        durationMs: prefersReducedMotion() ? 1 : 600,
       };
     },
     getAngles: () => anglesRef.current,
@@ -271,13 +294,26 @@ export const PanoramaViewer = forwardRef<
     return () => {
       cancelAnimationFrame(raf);
       observer?.disconnect();
-      transitionRef.current = null;
       tweenRef.current = null;
+      // Finalize any in-flight cross-fade so its old mesh is not leaked.
+      const transition = transitionRef.current;
+      if (transition) {
+        scene.remove(transition.oldMesh);
+        transition.oldMesh.geometry.dispose();
+        (transition.oldMesh.material as THREE.Material).dispose();
+        transitionRef.current = null;
+      }
       if (meshRef.current) {
         scene.remove(meshRef.current);
         meshRef.current.geometry.dispose();
         (meshRef.current.material as THREE.Material).dispose();
         meshRef.current = null;
+      }
+      for (const child of [...markers.children]) {
+        markers.remove(child);
+        const markerMesh = child as THREE.Mesh;
+        markerMesh.geometry.dispose();
+        (markerMesh.material as THREE.Material).dispose();
       }
       for (const texture of textureCache.values()) texture.dispose();
       textureCache.clear();
@@ -299,15 +335,24 @@ export const PanoramaViewer = forwardRef<
     if (!mount) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      fovRef.current = clampFov(fovRef.current + event.deltaY * 0.05);
-      const camera = cameraRef.current;
-      if (camera) {
-        camera.fov = fovRef.current;
-        camera.updateProjectionMatrix();
-      }
+      applyFov(fovRef.current + event.deltaY * 0.05);
     };
     mount.addEventListener("wheel", onWheel, { passive: false });
     return () => mount.removeEventListener("wheel", onWheel);
+  }, [applyFov]);
+
+  // Finalize an in-flight cross-fade immediately (remove + dispose the old
+  // mesh, snap the new one opaque). Used when the texture changes mid-fade
+  // and on unmount, so an interrupted transition never leaks meshes.
+  const finalizeTransition = useCallback(() => {
+    const scene = sceneRef.current;
+    const transition = transitionRef.current;
+    if (!scene || !transition) return;
+    scene.remove(transition.oldMesh);
+    transition.oldMesh.geometry.dispose();
+    (transition.oldMesh.material as THREE.Material).dispose();
+    (transition.newMesh.material as THREE.MeshBasicMaterial).opacity = 1;
+    transitionRef.current = null;
   }, []);
 
   // --- Texture loading -----------------------------------------------------
@@ -316,33 +361,61 @@ export const PanoramaViewer = forwardRef<
     const scene = sceneRef.current;
     if (!scene) return;
 
-    if (objectUrlRef.current) {
-      URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = null;
-    }
     if (textureSource === null) {
       setIsLoading(false);
       return;
     }
 
     const isBlob = textureSource instanceof Blob;
+    let cacheKey: string;
+    if (isBlob) {
+      // Stable per-Blob key (WeakMap): object URLs are fresh per effect run
+      // and would never hit the cache.
+      let key = blobKeyRef.current.get(textureSource);
+      if (!key) {
+        blobSeqRef.current += 1;
+        key = `blob#${blobSeqRef.current}`;
+        blobKeyRef.current.set(textureSource, key);
+      }
+      cacheKey = key;
+    } else {
+      cacheKey = `url:${textureSource}`;
+    }
     const url = isBlob ? URL.createObjectURL(textureSource) : textureSource;
-    if (isBlob) objectUrlRef.current = url;
-    const cacheKey = isBlob ? `blob:${url}` : `url:${url}`;
 
     setIsLoading(true);
     setError(null);
 
     const cache = textureCacheRef.current;
     const cached = cache.get(cacheKey);
+    if (cached) {
+      // LRU refresh on hit.
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+    }
+
     const applyTexture = (texture: THREE.Texture) => {
       if (!cached) {
         cache.set(cacheKey, texture);
         if (cache.size > TEXTURE_CACHE_LIMIT) {
-          const oldestKey = cache.keys().next().value;
-          if (oldestKey !== undefined && oldestKey !== cacheKey) {
-            cache.get(oldestKey)?.dispose();
-            cache.delete(oldestKey);
+          const protectedTextures = new Set<THREE.Texture>();
+          const currentMesh = meshRef.current;
+          if (currentMesh) {
+            const map = (currentMesh.material as THREE.MeshBasicMaterial).map;
+            if (map) protectedTextures.add(map);
+          }
+          const inflight = transitionRef.current?.newMesh;
+          if (inflight) {
+            const map = (inflight.material as THREE.MeshBasicMaterial).map;
+            if (map) protectedTextures.add(map);
+          }
+          for (const [key, entry] of cache) {
+            if (cache.size <= TEXTURE_CACHE_LIMIT) break;
+            // Never evict the texture on screen (or fading in) — evicting
+            // it would blank the current panorama.
+            if (key === cacheKey || protectedTextures.has(entry)) continue;
+            entry.dispose();
+            cache.delete(key);
           }
         }
       }
@@ -359,6 +432,10 @@ export const PanoramaViewer = forwardRef<
           lat: 0,
         });
       }
+
+      // A new panorama mid-fade finalizes the previous one first;
+      // otherwise its old mesh would leak (never removed/disposed).
+      finalizeTransition();
 
       const oldMesh = meshRef.current;
       if (oldMesh) {
@@ -380,29 +457,38 @@ export const PanoramaViewer = forwardRef<
 
     if (cached) {
       applyTexture(cached);
-      return;
+      return () => {
+        if (isBlob) URL.revokeObjectURL(url);
+      };
     }
 
     let cancelled = false;
     new THREE.TextureLoader().load(
       url,
       (texture) => {
-        if (!cancelled) applyTexture(texture);
+        if (cancelled) {
+          texture.dispose();
+          return;
+        }
+        applyTexture(texture);
       },
       undefined,
       () => {
         if (cancelled) return;
         setIsLoading(false);
-        setError("The panorama image could not be loaded.");
+        setError("The panorama could not be loaded.");
         latestRef.current.onLog?.("Failed to load panorama texture.");
       },
     );
     return () => {
       cancelled = true;
+      if (isBlob) URL.revokeObjectURL(url);
     };
-  }, [textureSource, webglReady, setAnglesBoth]);
+  }, [textureSource, webglReady, setAnglesBoth, finalizeTransition]);
 
   // --- Ground markers -------------------------------------------------------
+  // Visual direction cues in 3D; the HTML directional arrows are their
+  // keyboard/screen-reader equivalent (same connections, real buttons).
   useEffect(() => {
     const group = markersRef.current;
     if (!group || !webglReady) return;
@@ -546,20 +632,12 @@ export const PanoramaViewer = forwardRef<
         break;
       case "+":
       case "=":
-        fovRef.current = clampFov(fovRef.current - 5);
-        if (cameraRef.current) {
-          cameraRef.current.fov = fovRef.current;
-          cameraRef.current.updateProjectionMatrix();
-        }
+        applyFov(fovRef.current - 5);
         event.preventDefault();
         break;
       case "-":
       case "_":
-        fovRef.current = clampFov(fovRef.current + 5);
-        if (cameraRef.current) {
-          cameraRef.current.fov = fovRef.current;
-          cameraRef.current.updateProjectionMatrix();
-        }
+        applyFov(fovRef.current + 5);
         event.preventDefault();
         break;
       default:
@@ -572,7 +650,7 @@ export const PanoramaViewer = forwardRef<
       className="pv-root"
       ref={mountRef}
       tabIndex={0}
-      role="application"
+      role="region"
       aria-label={ariaLabel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

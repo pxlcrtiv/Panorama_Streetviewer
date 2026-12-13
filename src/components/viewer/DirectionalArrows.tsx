@@ -3,18 +3,6 @@ import {
   signedRelativeBearing,
   type DirectionalConnection,
 } from "@/lib/viewerMath";
-import type { Cardinal8 } from "@/lib/geo";
-
-const CARDINAL_CENTER_DEG: Record<Cardinal8, number> = {
-  N: 0,
-  NE: 45,
-  E: 90,
-  SE: 135,
-  S: 180,
-  SW: 225,
-  W: 270,
-  NW: 315,
-};
 
 export interface DirectionalArrowsProps {
   connections: readonly DirectionalConnection[];
@@ -43,10 +31,7 @@ export function DirectionalArrows({
   return (
     <div className="pv-arrows">
       {[...closest.entries()].map(([direction, connection]) => {
-        const relative = signedRelativeBearing(
-          CARDINAL_CENTER_DEG[direction],
-          lon,
-        );
+        const relative = signedRelativeBearing(connection.bearing, lon);
         const rad = (relative * Math.PI) / 180;
         const x = Math.min(93, Math.max(7, 50 + 40 * Math.sin(rad)));
         const y = Math.min(90, Math.max(10, 50 - 38 * Math.cos(rad)));

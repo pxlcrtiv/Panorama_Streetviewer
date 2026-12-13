@@ -68,9 +68,11 @@ vi.mock("three", () => {
     }
   }
   class RaycasterStub {
+    static nextHits: Array<{ object: { userData: Record<string, unknown> } }> =
+      [];
     setFromCamera() {}
     intersectObjects() {
-      return [];
+      return RaycasterStub.nextHits;
     }
   }
   class Vector2Stub {
@@ -109,6 +111,10 @@ import { PanoramaViewer } from "@/components/viewer/PanoramaViewer";
 
 afterEach(() => cleanup());
 
+// jsdom has no object-URL implementation; stub create/revoke for Blob sources.
+URL.createObjectURL = vi.fn(() => "blob:mock-url");
+URL.revokeObjectURL = vi.fn(() => {});
+
 const current = makePanorama(1, 0, 0);
 const east = makePanorama(2, 0, 0.0002);
 
@@ -126,7 +132,7 @@ describe("PanoramaViewer", () => {
         onNavigate={() => {}}
       />,
     );
-    expect(screen.getByRole("application")).toBeTruthy();
+    expect(screen.getByRole("region")).toBeTruthy();
     const arrow = screen.getByRole("button", { name: /panorama 2/i });
     expect(arrow).toBeTruthy();
   });
@@ -153,7 +159,7 @@ describe("PanoramaViewer", () => {
         onViewChange={onViewChange}
       />,
     );
-    const viewer = screen.getByRole("application");
+    const viewer = screen.getByRole("region");
     fireEvent.pointerDown(viewer, { clientX: 100, clientY: 100, pointerId: 1 });
     fireEvent.pointerMove(viewer, { clientX: 50, clientY: 100, pointerId: 1 });
     fireEvent.pointerUp(viewer, { clientX: 50, clientY: 100, pointerId: 1 });
@@ -170,7 +176,7 @@ describe("PanoramaViewer", () => {
         onViewChange={onViewChange}
       />,
     );
-    const viewer = screen.getByRole("application");
+    const viewer = screen.getByRole("region");
     fireEvent.keyDown(viewer, { key: "ArrowRight" });
     expect(onViewChange).toHaveBeenCalledWith({ lon: 175, lat: 0 });
     fireEvent.keyDown(viewer, { key: "ArrowUp" });
@@ -188,7 +194,7 @@ describe("PanoramaViewer", () => {
         onNavigate={onNavigate}
       />,
     );
-    const viewer = screen.getByRole("application");
+    const viewer = screen.getByRole("region");
     // jsdom getBoundingClientRect returns zeros; stub a rect.
     viewer.getBoundingClientRect = () =>
       ({
@@ -204,5 +210,77 @@ describe("PanoramaViewer", () => {
       }) as DOMRect;
     fireEvent.doubleClick(viewer, { clientX: 500, clientY: 900 });
     expect(onNavigate).toHaveBeenCalledWith(2);
+  });
+
+  it("renders from a Blob texture source and cleans up on unmount", () => {
+    const { container, unmount } = render(
+      <PanoramaViewer
+        textureSource={new Blob(["jpeg-bytes"], { type: "image/jpeg" })}
+      />,
+    );
+    expect(container.querySelector("canvas")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    unmount();
+    expect(container.querySelector("canvas")).toBeNull();
+  });
+
+  it("accepts wheel zoom without breaking drag", () => {
+    const onViewChange = vi.fn();
+    render(
+      <PanoramaViewer
+        textureSource="https://example.test/pano.jpg"
+        heading={0}
+        onViewChange={onViewChange}
+      />,
+    );
+    const viewer = screen.getByRole("region");
+    fireEvent.wheel(viewer, { deltaY: -120 });
+    fireEvent.pointerDown(viewer, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(viewer, { clientX: 90, clientY: 100, pointerId: 1 });
+    expect(onViewChange).toHaveBeenCalledWith({ lon: 181, lat: 0 });
+  });
+
+  it("navigates when a ground marker is clicked (raycast hit)", async () => {
+    const THREE = await import("three");
+    const RaycasterStub = THREE.Raycaster as unknown as {
+      nextHits: Array<{ object: { userData: Record<string, unknown> } }>;
+    };
+    RaycasterStub.nextHits = [{ object: { userData: { panoramaId: 2 } } }];
+    const onNavigate = vi.fn();
+    render(
+      <PanoramaViewer
+        textureSource="https://example.test/pano.jpg"
+        connections={[{ panoramaId: 2, bearing: 90, distance: 22 }]}
+        onNavigate={onNavigate}
+      />,
+    );
+    const viewer = screen.getByRole("region");
+    viewer.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        width: 1000,
+        height: 1000,
+        right: 1000,
+        bottom: 1000,
+        toJSON: () => {},
+      }) as DOMRect;
+    fireEvent.pointerDown(viewer, { clientX: 200, clientY: 200, pointerId: 1 });
+    fireEvent.pointerUp(viewer, { clientX: 200, clientY: 200, pointerId: 1 });
+    expect(onNavigate).toHaveBeenCalledWith(2);
+    RaycasterStub.nextHits = [];
+  });
+});
+
+describe("resolveDebugVisibility", () => {
+  it("shows in dev, hides in prod, and ?debug overrides", async () => {
+    const { resolveDebugVisibility } = await import("@/components/DebugPanel");
+    expect(resolveDebugVisibility(true, "")).toBe(true);
+    expect(resolveDebugVisibility(false, "")).toBe(false);
+    expect(resolveDebugVisibility(false, "?debug=1")).toBe(true);
+    expect(resolveDebugVisibility(true, "?debug=0")).toBe(false);
+    expect(resolveDebugVisibility(false, "?other=1")).toBe(false);
   });
 });
