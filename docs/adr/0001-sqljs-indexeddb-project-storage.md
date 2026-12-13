@@ -43,5 +43,8 @@ opening legacy `.sqlite` files unchanged, and should not lose work on reload.
   move projects between machines.
 - One-project autosave only: opening a second project file replaces the
   autosaved slot (the previous file on disk is unaffected).
+- Corrupt or non-project files are rejected with an error (legacy alerted
+  and silently fell back to an empty project, which could destroy work if
+  the user then exported over their original file).
 - sql.js wasm (~690 KB) is served from our own origin, cached as a static
   asset.

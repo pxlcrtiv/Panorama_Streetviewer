@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearPersistedProject,
   loadPersistedProject,
@@ -7,6 +7,7 @@ import {
 } from "@/lib/db/persistence";
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await clearPersistedProject();
 });
 
@@ -45,5 +46,17 @@ describe("IndexedDB project persistence", () => {
     });
     await clearPersistedProject();
     await expect(loadPersistedProject()).resolves.toBeNull();
+  });
+
+  it("no-ops gracefully when IndexedDB is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    await expect(
+      savePersistedProject({
+        filename: "x.sqlite",
+        bytes: new Uint8Array([1]),
+      }),
+    ).resolves.toBeUndefined();
+    await expect(loadPersistedProject()).resolves.toBeNull();
+    await expect(clearPersistedProject()).resolves.toBeUndefined();
   });
 });

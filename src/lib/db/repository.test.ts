@@ -20,6 +20,30 @@ describe("PanoramaRepository.create", () => {
     repo.close();
   });
 
+  it("rejects empty bytes", async () => {
+    await expect(createRepo(new Uint8Array([]))).rejects.toBeInstanceOf(
+      RepositoryError,
+    );
+  });
+
+  it("rejects a valid SQLite file that is not a project database", async () => {
+    const SQL = await initSqlJs({ locateFile });
+    const foreign = new SQL.Database();
+    foreign.run("CREATE TABLE unrelated (id INTEGER)");
+    const bytes = foreign.export();
+    foreign.close();
+    await expect(createRepo(bytes)).rejects.toBeInstanceOf(RepositoryError);
+  });
+
+  it("rejects a project file whose panoramas table has wrong columns", async () => {
+    const SQL = await initSqlJs({ locateFile });
+    const wrong = new SQL.Database();
+    wrong.run("CREATE TABLE panoramas (id INTEGER PRIMARY KEY, title TEXT)");
+    const bytes = wrong.export();
+    wrong.close();
+    await expect(createRepo(bytes)).rejects.toBeInstanceOf(RepositoryError);
+  });
+
   it("rejects corrupt bytes", async () => {
     await expect(
       createRepo(new Uint8Array([1, 2, 3, 4])),
@@ -167,6 +191,26 @@ describe("connections", () => {
   });
 });
 
+describe("locations", () => {
+  it("stores locations and links panoramas to them", async () => {
+    const repo = await createRepo();
+    const locationId = repo.createLocation("Downtown", "City centre");
+    expect(repo.listLocations()).toEqual([
+      { id: locationId, name: "Downtown", description: "City centre" },
+    ]);
+    const id = repo.insertPanorama({
+      filename: "a.jpg",
+      imageData: null,
+      lat: 1,
+      lng: 2,
+      heading: 0,
+      locationId,
+    });
+    expect(repo.getPanorama(id)?.locationId).toBe(locationId);
+    repo.close();
+  });
+});
+
 describe("export", () => {
   it("round-trips through exportBytes -> create", async () => {
     const repo = await createRepo();
@@ -230,13 +274,49 @@ describe("export", () => {
 
     const manifest = JSON.parse(
       await zip.file("manifest.json")!.async("string"),
-    ) as { database: string; panoramas: Array<Record<string, unknown>> };
-    expect(manifest.database).toBe("panoramas.sqlite");
+    ) as { sqlite: string; panoramas: Array<Record<string, unknown>> };
+    expect(manifest.sqlite).toBe("panoramas.sqlite");
     expect(manifest.panoramas).toHaveLength(2);
     expect(manifest.panoramas[0]).toMatchObject({
       id: a,
       filename: "../evil name.jpg",
       connections: [],
     });
+  });
+
+  it("round-trips export -> ZIP import", async () => {
+    const repo = await createRepo();
+    const a = repo.insertPanorama({
+      filename: "a.jpg",
+      imageData: img("A"),
+      lat: 1,
+      lng: 2,
+      heading: 3,
+    });
+    const b = repo.insertPanorama({
+      filename: "b.jpg",
+      imageData: img("B"),
+      lat: 4,
+      lng: 5,
+      heading: 6,
+    });
+    repo.addBidirectionalConnection(a, b);
+    const zipBlob = await repo.exportProjectZip("tour.sqlite");
+    repo.close();
+
+    const restored = await PanoramaRepository.importProjectZip(zipBlob);
+    expect(restored.listPanoramas()).toHaveLength(2);
+    expect(restored.getImageData(a)).toEqual(img("A"));
+    expect(restored.getPanorama(b)?.connections).toEqual([a]);
+    restored.close();
+  });
+
+  it("rejects a ZIP without a database entry", async () => {
+    const zip = new JSZip();
+    zip.file("readme.txt", "hello");
+    const blob = await zip.generateAsync({ type: "blob" });
+    await expect(
+      PanoramaRepository.importProjectZip(blob),
+    ).rejects.toBeInstanceOf(RepositoryError);
   });
 });
